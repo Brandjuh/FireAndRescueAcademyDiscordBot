@@ -104,6 +104,33 @@ def _override_count(value) -> int:
 
 GUIDE_MARKER = "[FRA] 📋 How to request a TRAINING"
 
+ASK_ADMIN_LINE = "Problems or questions? Ask an admin."
+
+
+def _three_rules(min_rate: float, *, guide: bool = False) -> list[str]:
+    """The three rules that cover nearly every rejected board request — on
+    top of the guide and repeated in every failure notice, so a member
+    learns them from whichever they read. ``guide`` uses forum bold."""
+    code = (lambda s: f"[b]{s}[/b]") if guide else (lambda s: s)
+    return [
+        f"1. Set your alliance donation to at least {min_rate:g}% FIRST "
+        "(menu > Show Alliance > Alliance Funds).",
+        "2. Post ONLY the course name or its code, nothing else. "
+        f"Examples: {code('HAZ')}   {code('x2 SWAT')}   "
+        f"{code('Police Supervisor / Sheriff')}",
+        "3. Easiest of all: use /training in our Discord.",
+    ]
+
+
+def _how_to_request(min_rate: float) -> str:
+    """The how-to block for failure notices (PM and board fallback)."""
+    return "\n".join([
+        "How to request a training:",
+        *_three_rules(min_rate),
+        "The guide posts on the training request board list every course "
+        "and its code.",
+    ])
+
 #: State key holding the last availability walk: {"counts": {...}, "at": epoch}.
 #: Written by the hourly class-availability job; read by the board guide,
 #: the Discord training chooser and the class panel. The guide only READS
@@ -329,6 +356,20 @@ def _friendly_failure(discipline: str, reason: str) -> str:
     return reason
 
 
+def _classes(n: int) -> str:
+    return "1 class" if n == 1 else f"{n} classes"
+
+
+def _group_opened(entries: list[dict]) -> list[tuple[tuple[str, object], int]]:
+    """Copies of one course in one academy, counted, in first-seen order —
+    "HazMat x2" used to print two identical "opened 1 class(es)" lines."""
+    counts: dict[tuple[str, object], int] = {}
+    for entry in entries:
+        key = (entry["name"], entry.get("building_id"))
+        counts[key] = counts.get(key, 0) + 1
+    return list(counts.items())
+
+
 def _board_reply(
     requester: str | None,
     opened: list[dict],
@@ -348,24 +389,23 @@ def _board_reply(
         reasons.extend(ambiguous_reasons)
         return (
             f"Training request could not be processed for {who}.\n\n"
-            "Reason: " + "\n".join(reasons)
+            "Reason: " + "\n".join(reasons) + f"\n\n{ASK_ADMIN_LINE}"
         )
 
     parts: list[str] = [f"Training request processed for {who}."]
     if real:
         parts.append("")
         parts.append("Opened:")
-        for entry in real:
+        for (name, building_id), n in _group_opened(real):
             parts.append(
-                f"- {entry['name']}: opened 1 class(es) in academy "
-                f"{entry['building_id']}"
+                f"- {name}: opened {_classes(n)} in academy {building_id}"
             )
         parts.append("")
         parts.append("Where to find and join the class:")
-        for entry in real:
+        for building_id in dict.fromkeys(e["building_id"] for e in real):
             parts.append(
-                f"- Academy {entry['building_id']}: "
-                f"https://www.missionchief.com/buildings/{entry['building_id']}"
+                f"- Academy {building_id}: "
+                f"https://www.missionchief.com/buildings/{building_id}"
             )
         parts.append(
             "- Browser/Desktop: open the academy link, open the active "
@@ -378,8 +418,9 @@ def _board_reply(
     if dry:
         parts.append("")
         parts.append("Would open (dry-run — nothing was started):")
-        for entry in dry:
-            parts.append(f"- {entry['name']}: academy {entry['building_id']}")
+        for (name, building_id), n in _group_opened(dry):
+            extra = f" ×{n}" if n > 1 else ""
+            parts.append(f"- {name}{extra}: academy {building_id}")
     if pending:
         parts.append("")
         parts.append("Still working on (no free classroom yet, will retry):")
@@ -1003,25 +1044,45 @@ class TrainingsService(BoardRequestService):
 
         Members used to get complete silence here: a mistyped course (the
         live case was "SWOT") produced no request, no reply and no log —
-        the post just vanished. One short hint, once per post, with the
-        closest names when we can name them. Switchable per board via
-        ``automation.training.hint_when_unmatched`` for when the topic
-        turns chatty."""
+        the post just vanished. Now the post is removed from the board
+        (live mode) and the member gets ONE notice: an in-game PM with the
+        reason, the closest names and how to request — or the board notice
+        when the PM can't be delivered. The notice (not the removal) is
+        switchable via ``automation.training.hint_when_unmatched``."""
+        if self._is_unlimited(post.author_mc_id):
+            return  # the admin's own notes on the board are not requests
+        # Not a request that works: off the board at the next sweep. The
+        # member is told why below (PM, or the board notice as fallback).
+        await self._remove_post_now(self.thread_id, post.post_id)
         if not self._auto.hint_when_unmatched:
             return
         if not re.search(r"[a-z]", post.content or "", re.IGNORECASE):
             return  # emoji/punctuation only — nothing to be helpful about
         catalog = await merged_course_catalog(self.state)
         suggestions = suggest_courses(post.content, catalog)
+        guess = (
+            " Did you mean: " + ", ".join(suggestions) + "?" if suggestions else ""
+        )
+        if await self._notify_failure(
+            post.author_name,
+            "no known course name was found in your post, so it was "
+            f"removed from the board.{guess}",
+            original=post.content,
+        ):
+            return
         lines = [
             f"Training request not recognized for {post.author_name or 'member'}.",
             "",
-            "No known course name was found in this post. The guide posts "
-            "above list the exact names to use — or just type a course's "
-            "[code] on its own (e.g. HAZ).",
+            "No known course name was found in this post.",
         ]
         if suggestions:
             lines.append("Did you mean: " + ", ".join(suggestions) + "?")
+        lines += [
+            "",
+            _how_to_request(self._auto.min_contribution_rate),
+            "",
+            ASK_ADMIN_LINE,
+        ]
         await self.reply("\n".join(lines))
 
     async def execute_request(self, request, *, announce: bool) -> None:
@@ -1105,12 +1166,25 @@ class TrainingsService(BoardRequestService):
                         f"contribution rate {rate:g}% is below the required "
                         f"{minimum:g}%",
                     )
+                    if not self.is_discord_request(request):
+                        await self._remove_post_now(
+                            request["thread_id"], request["post_id"]
+                        )
+                        if await self._notify_failure(
+                            request["requester_name"],
+                            f"your alliance contribution is {rate:g}%, the "
+                            f"minimum is {minimum:g}%. Raise it, then post "
+                            "your request again.",
+                            original=await self._original_post(request),
+                        ):
+                            return
                     await self.reply_for(
                         request,
                         f"@{request['requester_name']}: your training request "
                         f"was not processed — your alliance contribution is "
                         f"{rate:g}%, the minimum is {minimum:g}%.\n\n"
                         + donation_instructions(minimum)
+                        + f"\n\n{ASK_ADMIN_LINE}"
                     )
                     return
 
@@ -1282,10 +1356,31 @@ class TrainingsService(BoardRequestService):
             announce=announce or status in ("done", "failed"),
         )
 
+        # A board request that ended with NOTHING opened and nothing queued
+        # is a failure: the member gets it as an in-game PM (reason + how to
+        # request), and only when that cannot be delivered as the board
+        # notice below. Only-ambiguous names are the member's mistake, so
+        # that post leaves the board right away.
+        pm_sent = False
+        if (
+            not self.is_discord_request(request)
+            and not opened_any and not pending
+            and status in ("failed", "skipped")
+        ):
+            if status == "skipped":
+                await self._remove_post_now(request["thread_id"], request["post_id"])
+            reasons = [
+                line[2:] if line.startswith("- ") else line for line in could_not
+            ] + ambiguous_reasons
+            pm_sent = await self._notify_failure(
+                requester, "\n".join(reasons) or detail,
+                original=await self._original_post(request),
+            )
+
         # Board feedback in the reference bot's format. Interim (busy)
         # states stay quiet after the first notice; terminal states and
         # successes always report.
-        if announce or opened_any or could_not:
+        if not pm_sent and (announce or opened_any or could_not):
             reply = _board_reply(
                 requester, opened, could_not, ambiguous_reasons,
                 pending=[
@@ -1315,6 +1410,14 @@ class TrainingsService(BoardRequestService):
             p.get("name", "?") for p in pending if isinstance(p, dict)
         ) or "the requested class(es)"
         who = request["requester_name"] or "member"
+        if not self.is_discord_request(request) and await self._notify_failure(
+            request["requester_name"],
+            f"No free classroom became available for: {names}. The current "
+            "classes are likely full - please try again later.",
+            original=await self._original_post(request),
+            include_how_to=False,
+        ):
+            return
         await self.reply_for(request, (
             f"Training request could not be completed for {who}.\n\n"
             f"No free classroom became available for: {names}. "
@@ -1356,6 +1459,72 @@ class TrainingsService(BoardRequestService):
             f"Use one of: {options}."
         )
 
+    async def _original_post(self, request) -> str | None:
+        """The board text a request came from (None for Discord rows)."""
+        if self.is_discord_request(request) or not request["post_id"]:
+            return None
+        return await self.board_repo.content(
+            int(request["thread_id"]), int(request["post_id"])
+        )
+
+    async def _remove_post_now(self, thread_id: int, post_id: int | None) -> None:
+        """A WRONG request (nothing recognized, contribution too low, only
+        ambiguous names) leaves the board at the next cleanup sweep instead
+        of after the 12h grace: the member is told privately why, and the
+        board stays a list of requests that work. Live mode only, like
+        every board deletion."""
+        if self.dry_run or not thread_id or not post_id:
+            return
+        await self.deletions.schedule(
+            int(thread_id), int(post_id),
+            due_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+            reason="wrong training request",
+        )
+
+    async def _notify_failure(
+        self,
+        requester: str | None,
+        reason: str,
+        *,
+        original: str | None = None,
+        include_how_to: bool = True,
+    ) -> bool:
+        """Tell a BOARD requester in an in-game PM that their request did not
+        work, why, and how to request correctly. True when the game
+        confirmed delivery; False (no PM in dry-run, opted out, or the send
+        failed) tells the caller to fall back to the board reply, so a
+        member is never left without an answer."""
+        from ..mc.messages import send_ingame_message
+        from ..mc.pm_optout import PM_OPTOUT_FOOTER
+
+        if self.dry_run or not requester:
+            return False
+        if not await self.prefs.ingame_pms_enabled_for_name(requester):
+            log.info("training: %s opted out of in-game PMs — board notice", requester)
+            return False
+        lines = [
+            f"Hi {requester},",
+            "",
+            "Your training request could not be processed.",
+        ]
+        if original and original.strip():
+            text = " ".join(original.split())
+            if len(text) > 200:
+                text = text[:197] + "..."
+            lines += ["", f'Your post: "{text}"']
+        lines += ["", f"Reason: {reason}"]
+        if include_how_to:
+            lines += ["", _how_to_request(self._auto.min_contribution_rate)]
+        lines += ["", ASK_ADMIN_LINE, "", PM_OPTOUT_FOOTER]
+        try:
+            return bool(await send_ingame_message(
+                self.client, requester, "Training request not processed",
+                "\n".join(lines),
+            ))
+        except Exception:  # noqa: BLE001 - fall back to the board notice
+            log.exception("training: failure PM to %s failed", requester)
+            return False
+
     async def _notify_ingame(self, requester: str | None, opened: list[dict]) -> None:
         """The reference bot's success notification for board requesters:
         an in-game MissionChief PM (board posts carry no Discord identity)."""
@@ -1368,15 +1537,15 @@ class TrainingsService(BoardRequestService):
             log.info("training: %s opted out of in-game PMs — no PM", requester)
             return
         lines: list[str] = []
-        for entry in opened:
+        for (name, building_id), n in _group_opened(opened):
             lines.append(
                 "Your training has been started automatically: "
-                f"{entry['name']} (1 class, free)."
+                f"{name} ({_classes(n)}, free)."
             )
-            if entry.get("building_id"):
+            if building_id:
                 lines.append(
                     "Academy: https://www.missionchief.com/buildings/"
-                    f"{entry['building_id']}"
+                    f"{building_id}"
                 )
         lines.append("")
         lines.append(COURSE_JOIN_INSTRUCTIONS)
@@ -1826,9 +1995,14 @@ def _overview_guide(min_rate: float) -> str:
         GUIDE_MARKER,
         "[b]Training Request Guide[/b]",
         "",
+        "[b]HOW TO REQUEST (3 rules)[/b]",
+        *_three_rules(min_rate, guide=True),
+        "Wrong posts are removed and you get an in-game message explaining "
+        f"why. {ASK_ADMIN_LINE}",
+        "",
         "This post is maintained automatically by the Fire & Rescue Academy bot.",
         "",
-        "[b]How to request[/b]",
+        "[b]More details[/b]",
         "- Type one or more training names from the agency posts below.",
         "- Even quicker: every course has a short [code] — type it on its "
         "own (HAZ, swat, [Emc]: any capitalisation, brackets optional) and "
@@ -1845,9 +2019,6 @@ def _overview_guide(min_rate: float) -> str:
         "- Requests are opened as free alliance classes — one class per copy "
         "you asked for.",
         "- A class stays open to the whole alliance for 1 hour to join.",
-        f"- If your alliance contribution is below {min_rate:g}%, the class "
-        "will not be opened automatically. Set it in the game: menu > "
-        "Show Alliance > Alliance Funds > donation percentage.",
         "",
         "[b]Discord requests[/b]",
         "You can also request trainings through the Discord request panel "

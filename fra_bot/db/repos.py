@@ -1120,6 +1120,15 @@ class BoardRepo:
             row = await cur.fetchone()
         return row["first_seen_at"] if row else None
 
+    async def content(self, thread_id: int, post_id: int) -> str | None:
+        """The recorded text of one board post, or None."""
+        async with self._db.conn.execute(
+            "SELECT content FROM board_posts "
+            "WHERE thread_id = ? AND post_id = ?",
+            (int(thread_id), int(post_id)),
+        ) as cur:
+            row = await cur.fetchone()
+        return row["content"] if row else None
 
 
 class AutomationRepo:
