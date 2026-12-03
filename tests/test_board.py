@@ -551,6 +551,9 @@ def test_suggest_courses_names_near_misses_only():
     assert "SWAT" in suggest_courses("swot")
     assert "HazMat" in suggest_courses("hazmatt please")
     assert suggest_courses("thanks guys") == []
+    # Filler no longer drags "… Training" courses into every hint.
+    assert "ARFF-Training" not in suggest_courses("training please")
+    assert suggest_courses("I changed the funds to 5% sorry didn't know") == []
     assert suggest_courses("") == []
     # Suggestions come from the live catalog when one is given.
     assert suggest_courses("technical rescu", {"fire": {"Technical Rescue Training": 4}}) == [

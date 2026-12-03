@@ -143,7 +143,40 @@ def _normalize(text: str) -> str:
 #: splitter in ``match_trainings`` splits on it.
 COURSE_ALIASES: dict[str, tuple[str, ...]] = {
     "swat": ("SWOT", "S.W.A.T."),
+    # "Can you do aarf training for fire department please" (board, 2026-09).
+    "arff training": ("AARF",),
 }
+
+#: Words members wrap around a course name in a sentence ("Can we get
+#: sheriff class please", "i need a warden training"). Only used by the
+#: FALLBACK pass of :func:`match_trainings` — a chunk that already matched
+#: is never re-read without them — and by :func:`suggest_courses`, where a
+#: generic word like "training" used to drag ARFF-Training into every
+#: "did you mean".
+FILLER_WORDS = frozenset({
+    "a", "an", "the", "some", "another", "more", "new", "one",
+    "i", "im", "me", "my", "we", "us", "our", "you", "u",
+    "can", "could", "would", "will", "may", "do", "does", "is", "are",
+    "be", "have", "has", "there", "it", "its", "just", "also",
+    "get", "got", "need", "needs", "want", "wanted", "like", "open",
+    "start", "request", "requesting", "requested", "make", "give",
+    "please", "pls", "plz", "thanks", "thank", "thx", "ty",
+    "hi", "hello", "hey",
+    "for", "to", "of", "on", "in", "at", "with",
+    "class", "classes", "course", "courses", "training", "trainings",
+    "train", "school", "academy", "department", "dept",
+})
+#: A fallback remainder shorter than this is too little to read anything
+#: into ("go", "ok", a stray "4").
+_FALLBACK_MIN_CHARS = 4
+#: Word-level typo fallback: a typed word this close to a word that occurs
+#: in exactly ONE course name ("sherrif" ~ "sheriff") names that course.
+_WORD_TYPO_THRESHOLD = 0.85
+_WORD_TYPO_MIN_LEN = 5
+
+
+def _strip_filler(normalized: str) -> str:
+    return " ".join(w for w in normalized.split() if w not in FILLER_WORDS)
 
 #: Ambiguous names (same course in several academies) that a BARE post
 #: may still resolve, keyed by normalized name → discipline. Reserved for
@@ -402,6 +435,107 @@ def _extract_count(
     return chunk, 1
 
 
+def _best_candidate(
+    normalized_chunk: str, catalog, forced_discipline: str | None
+) -> tuple[float, int, str, str, int] | None:
+    """The best-scoring course for one normalized chunk, or None.
+
+    Every candidate first, the verdict after: ambiguous names used to be
+    diverted to the warnings the moment they hit, which let a SHORTER name
+    contained in the same text ("mobile command" ⊂ "ems mobile command")
+    take the chunk with a word-boundary 1.0 — the member got a fire
+    "Mobile command" instead of the course they named. (score,
+    matched-variant length, disc, name, days): the length breaks score ties
+    toward the most specific name, so "Wildland Mobile Command Center
+    Training" beats "Mobile command" instead of losing on dict order."""
+    best: tuple[float, int, str, str, int] | None = None
+    for discipline, trainings in catalog.items():
+        if forced_discipline and discipline != forced_discipline:
+            continue
+        for name, days in trainings.items():
+            for variant, exact_only in _match_variants(name):
+                compact = variant.replace(" ", "")
+                score = 0.0
+                if re.search(rf"\b{re.escape(variant)}\b", normalized_chunk) or (
+                    compact != variant
+                    and re.search(rf"\b{re.escape(compact)}\b", normalized_chunk)
+                ):
+                    score = 1.0
+                elif exact_only:
+                    # A known alternative spelling only counts when it
+                    # stands as a whole word — never as a fuzz seed.
+                    continue
+                elif variant in normalized_chunk or normalized_chunk in variant:
+                    score = max(
+                        0.88,
+                        SequenceMatcher(None, variant, normalized_chunk).ratio(),
+                    )
+                else:
+                    # Pure fuzz is for typos of the WHOLE name. Different
+                    # courses sharing a tail ("… Rescue Training") score
+                    # deceptively high on raw ratio — "technical rescue
+                    # training" hit Search and Rescue Training at 0.784.
+                    # Comparing sorted-token forms as well kills those
+                    # while genuine typos stay well above the threshold.
+                    ratio = SequenceMatcher(
+                        None, variant, normalized_chunk
+                    ).ratio()
+                    token_ratio = SequenceMatcher(
+                        None,
+                        " ".join(sorted(variant.split())),
+                        " ".join(sorted(normalized_chunk.split())),
+                    ).ratio()
+                    score = min(ratio, token_ratio)
+                if score < MATCH_THRESHOLD:
+                    continue
+                candidate = (score, len(variant), discipline, name, days)
+                if best is None or candidate[:2] > best[:2]:
+                    best = candidate
+    return best
+
+
+def _distinctive_words(catalog, forced_discipline: str | None) -> dict[str, set[str]]:
+    """Course-name word → normalized course names it occurs in. Filler and
+    short words are left out: they say nothing about WHICH course."""
+    index: dict[str, set[str]] = {}
+    for discipline, trainings in catalog.items():
+        if forced_discipline and discipline != forced_discipline:
+            continue
+        for name in trainings:
+            key = _normalize(name)
+            for word in key.split():
+                if len(word) >= _WORD_TYPO_MIN_LEN and word not in FILLER_WORDS:
+                    index.setdefault(word, set()).add(key)
+    return index
+
+
+def _word_typo_candidate(
+    stripped: str, catalog, forced_discipline: str | None
+) -> tuple[float, int, str, str, int] | None:
+    """Last resort for a misspelled single word ("sherrif"): it counts only
+    when every close course word belongs to ONE course name. A word shared
+    by several courses ("rescue", "supervisor") is never enough. The course
+    found here still goes through the caller's ambiguity handling."""
+    index = _distinctive_words(catalog, forced_discipline)
+    hits: set[str] = set()
+    for word in stripped.split():
+        if len(word) < _WORD_TYPO_MIN_LEN:
+            continue
+        for course_word, names in index.items():
+            if SequenceMatcher(None, word, course_word).ratio() >= _WORD_TYPO_THRESHOLD:
+                hits.update(names)
+    if len(hits) != 1:
+        return None
+    (key,) = hits
+    for discipline, trainings in catalog.items():
+        if forced_discipline and discipline != forced_discipline:
+            continue
+        for name, days in trainings.items():
+            if _normalize(name) == key:
+                return (MATCH_THRESHOLD, len(key), discipline, name, days)
+    return None
+
+
 def match_trainings(
     text: str,
     catalog=None,
@@ -478,58 +612,18 @@ def match_trainings(
                 )
             continue
 
-        # Every candidate first, the verdict after: ambiguous names used
-        # to be diverted to the warnings the moment they hit, which let a
-        # SHORTER name contained in the same text ("mobile command" ⊂
-        # "ems mobile command") take the chunk with a word-boundary 1.0
-        # — the member got a fire "Mobile command" instead of the course
-        # they named. (score, matched-variant length, disc, name, days):
-        # the length breaks score ties toward the most specific name, so
-        # "Wildland Mobile Command Center Training" beats "Mobile
-        # command" instead of losing on dict order.
-        best: tuple[float, int, str, str, int] | None = None
-        for discipline, trainings in catalog.items():
-            if forced_discipline and discipline != forced_discipline:
-                continue
-            for name, days in trainings.items():
-                for variant, exact_only in _match_variants(name):
-                    compact = variant.replace(" ", "")
-                    score = 0.0
-                    if re.search(rf"\b{re.escape(variant)}\b", normalized_chunk) or (
-                        compact != variant
-                        and re.search(rf"\b{re.escape(compact)}\b", normalized_chunk)
-                    ):
-                        score = 1.0
-                    elif exact_only:
-                        # A known alternative spelling only counts when it
-                        # stands as a whole word — never as a fuzz seed.
-                        continue
-                    elif variant in normalized_chunk or normalized_chunk in variant:
-                        score = max(
-                            0.88,
-                            SequenceMatcher(None, variant, normalized_chunk).ratio(),
-                        )
-                    else:
-                        # Pure fuzz is for typos of the WHOLE name. Different
-                        # courses sharing a tail ("… Rescue Training") score
-                        # deceptively high on raw ratio — "technical rescue
-                        # training" hit Search and Rescue Training at 0.784.
-                        # Comparing sorted-token forms as well kills those
-                        # while genuine typos stay well above the threshold.
-                        ratio = SequenceMatcher(
-                            None, variant, normalized_chunk
-                        ).ratio()
-                        token_ratio = SequenceMatcher(
-                            None,
-                            " ".join(sorted(variant.split())),
-                            " ".join(sorted(normalized_chunk.split())),
-                        ).ratio()
-                        score = min(ratio, token_ratio)
-                    if score < MATCH_THRESHOLD:
-                        continue
-                    candidate = (score, len(variant), discipline, name, days)
-                    if best is None or candidate[:2] > best[:2]:
-                        best = candidate
+        best = _best_candidate(normalized_chunk, catalog, forced_discipline)
+        if best is None:
+            # Fallback for sentences: "Can we get sheriff class please"
+            # carries the course in one word the full-chunk scoring can't
+            # see past the filler. Only reached when the chunk as typed
+            # matched NOTHING, so no request that worked before changes.
+            stripped = _strip_filler(normalized_chunk)
+            if len(stripped) >= _FALLBACK_MIN_CHARS:
+                if stripped != normalized_chunk:
+                    best = _best_candidate(stripped, catalog, forced_discipline)
+                if best is None:
+                    best = _word_typo_candidate(stripped, catalog, forced_discipline)
         if best is not None:
             _, _, discipline, name, days = best
             key = _normalize(name)
@@ -577,27 +671,37 @@ def match_trainings(
     return list(matches.values()), list(ambiguities.values())
 
 
-#: Suggestion-only floor, deliberately far below MATCH_THRESHOLD: a
-#: near-miss is worth naming in a board hint ("did you mean …?") but must
-#: never open a class by itself.
-SUGGEST_THRESHOLD = 0.45
+#: Suggestion-only floor, below MATCH_THRESHOLD: a near-miss is worth
+#: naming in a hint ("did you mean …?") but must never open a class by
+#: itself. Not lower: at 0.45 short words of plain chatter ("that",
+#: "usar") named SWAT/TACLET/ARFF in nearly every hint.
+SUGGEST_THRESHOLD = 0.65
 
 
 def suggest_courses(text: str, catalog=None, *, limit: int = 3) -> list[str]:
     """Closest course names for text that matched NOTHING — used purely to
     make the board hint helpful. Never opens anything."""
-    normalized = _normalize(text)
+    # Filler ("training", "please", "class") is dropped first: scored as a
+    # word it matched the tail of every "… Training" course, so ARFF-Training
+    # was suggested for nearly everything ("sheriff class please").
+    normalized = _strip_filler(_normalize(text))
     if not normalized:
         return []
     scored: list[tuple[float, str]] = []
     for trainings in (catalog or DISCIPLINES).values():
         for name in trainings:
+            variants = _alias_variants(name)
             best = max(
                 SequenceMatcher(None, variant, normalized).ratio()
-                for variant in _alias_variants(name)
+                for variant in variants
             )
-            # Also score against each word, so one wrong word in a longer
-            # post still surfaces the course the member meant.
+            # Also score each typed word against the whole name AND against
+            # the name's own words, so one wrong word in a longer post
+            # ("sherif", "hazmad") still surfaces the course meant.
+            name_words = {
+                w for variant in variants for w in variant.split()
+                if len(w) >= 4 and w not in FILLER_WORDS
+            }
             for word in normalized.split():
                 if len(word) < 3:
                     continue
@@ -605,9 +709,14 @@ def suggest_courses(text: str, catalog=None, *, limit: int = 3) -> list[str]:
                     best,
                     max(
                         SequenceMatcher(None, variant, word).ratio()
-                        for variant in _alias_variants(name)
+                        for variant in variants
                     ),
                 )
+                if len(word) >= 4:
+                    for name_word in name_words:
+                        ratio = SequenceMatcher(None, name_word, word).ratio()
+                        if ratio >= 0.75:
+                            best = max(best, ratio * 0.9)
             if best >= SUGGEST_THRESHOLD:
                 scored.append((best, name))
     scored.sort(key=lambda pair: (-pair[0], pair[1]))

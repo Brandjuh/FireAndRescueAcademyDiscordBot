@@ -793,7 +793,7 @@ async def test_live_success_reply_uses_reference_format_and_sends_pm(db):
 
     text = "\n".join(replies)
     assert "Training request processed for Alice." in text
-    assert "- HazMat: opened 1 class(es) in academy 4951748" in text
+    assert "- HazMat: opened 1 class in academy 4951748" in text
     assert "Where to find and join the class:" in text
     assert "https://www.missionchief.com/buildings/4951748" in text
 
@@ -1164,10 +1164,36 @@ async def test_on_give_up_notifies_member(db):
     svc.reply_for = _rec
     request = {
         "payload": json.dumps({"pending_trainings": [{"name": "HazMat", "count": 1}]}),
-        "requester_name": "Alice",
+        "requester_name": "Alice", "thread_id": 5935, "post_id": 0,
     }
+    # No PM could be delivered (the fake game has no compose form), so the
+    # member still hears it on the board.
     await svc._on_give_up(request)
     assert replies and "HazMat" in replies[0] and "could not be completed" in replies[0]
+
+
+async def test_on_give_up_prefers_a_pm(db, monkeypatch):
+    import json
+    svc, _ = _service(db, dry_run=False)
+    replies, sent = [], []
+
+    async def _rec(request, content):
+        replies.append(content)
+
+    async def fake_send(client, recipient, subject, body):
+        sent.append(body)
+        return True
+
+    monkeypatch.setattr("fra_bot.mc.messages.send_ingame_message", fake_send)
+    svc.reply_for = _rec
+    request = {
+        "payload": json.dumps({"pending_trainings": [{"name": "HazMat", "count": 1}]}),
+        "requester_name": "Alice", "thread_id": 5935, "post_id": 0,
+    }
+    await svc._on_give_up(request)
+    assert replies == []
+    assert "No free classroom became available for: HazMat" in sent[0]
+    assert "Ask an admin" in sent[0]
 
 
 async def test_collect_availability_uses_api_type_id(db):
@@ -1386,7 +1412,7 @@ async def test_hint_names_the_course_the_member_probably_meant(db):
     # threshold), far enough that the matcher itself refuses to guess.
     svc, board = _hint_service(db)
     await svc.poll()
-    await _post(board, svc, content="hazmad course")
+    await _post(board, svc, content="hazmadd stuff")
     assert "Did you mean" in board.replies[0]
     assert "HazMat" in board.replies[0]
     assert await svc.requests.recent() == []           # still no request
@@ -2162,3 +2188,189 @@ async def test_classroom_wait_is_bounded(db, monkeypatch):
         created_at=now - tr.MAX_CLASSROOM_WAIT - dt.timedelta(hours=1),
     )
     assert row["attempts"] == 1
+
+
+# -- wrong board requests: removed, PM'd, admin pointer --------------------
+
+def _live_hint_service(db, monkeypatch, *, pm_ok=True):
+    """A LIVE (not dry-run) board rig: wrong posts get deleted and PM'd."""
+    svc, board = _hint_service(db)
+    cfg = _cfg(False, reply_to_board=True)
+    svc.cfg = cfg
+    svc._auto = cfg.automation.training
+    sent: list[tuple[str, str, str]] = []
+
+    async def fake_send(client, recipient, subject, body):
+        sent.append((recipient, subject, body))
+        return pm_ok
+
+    monkeypatch.setattr("fra_bot.mc.messages.send_ingame_message", fake_send)
+    return svc, board, sent
+
+
+async def _due_deletions(db):
+    async with db.conn.execute(
+        "SELECT post_id, due_at, reason FROM board_pending_deletions"
+    ) as cur:
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def test_unmatched_post_is_removed_now_and_pmd_not_replied(db, monkeypatch):
+    svc, board, sent = _live_hint_service(db, monkeypatch)
+    await svc.poll()                                   # baseline
+    await _post(board, svc, content="give me the fbi thing pls")
+
+    assert board.replies == []                         # board stays clean
+    assert len(sent) == 1
+    who, subject, body = sent[0]
+    assert who == "Bob" and subject == "Training request not processed"
+    assert 'Your post: "give me the fbi thing pls"' in body
+    assert "Post ONLY the course name or its code" in body
+    assert "at least 5% FIRST" in body
+    assert "/training" in body
+    assert "Ask an admin" in body
+
+    rows = await _due_deletions(db)
+    assert [r["post_id"] for r in rows] == [101]
+    due = dt.datetime.fromisoformat(rows[0]["due_at"])
+    assert due <= dt.datetime.now(dt.timezone.utc)     # next sweep, not +12h
+
+
+async def test_unmatched_post_falls_back_to_board_when_pm_fails(db, monkeypatch):
+    svc, board, sent = _live_hint_service(db, monkeypatch, pm_ok=False)
+    await svc.poll()
+    await _post(board, svc, content="give me the fbi thing pls")
+    assert len(sent) == 1                              # tried
+    assert len(board.replies) == 1
+    reply = board.replies[0]
+    assert "not recognized" in reply
+    assert "How to request a training" in reply
+    assert "Ask an admin" in reply
+    assert "alliance_threads" not in reply             # no link to the guide
+    assert [r["post_id"] for r in await _due_deletions(db)] == [101]
+
+
+async def test_unmatched_post_respects_pm_opt_out(db, monkeypatch):
+    from fra_bot.db.repos import MemberPrefsRepo
+
+    svc, board, sent = _live_hint_service(db, monkeypatch)
+    await MemberPrefsRepo(db).set_ingame_pms(7, False)          # Bob
+    await svc.poll()
+    await _post(board, svc, content="give me the fbi thing pls")
+    assert sent == []
+    assert len(board.replies) == 1
+
+
+async def test_unlimited_requester_posts_are_left_alone(db, monkeypatch):
+    svc, board, sent = _live_hint_service(db, monkeypatch)
+    svc._auto.unlimited_requesters = [7]
+    await svc.poll()
+    await _post(board, svc, content="Please follow the instructions in the first post!")
+    assert sent == [] and board.replies == []
+    assert await _due_deletions(db) == []
+
+
+async def test_dry_run_never_deletes_or_pms(db, monkeypatch):
+    svc, board = _hint_service(db)                     # dry-run rig
+    sent = []
+
+    async def fake_send(*a):
+        sent.append(a)
+        return True
+
+    monkeypatch.setattr("fra_bot.mc.messages.send_ingame_message", fake_send)
+    await svc.poll()
+    await _post(board, svc, content="give me the fbi thing pls")
+    assert sent == []
+    assert await _due_deletions(db) == []
+    assert len(board.replies) == 1
+
+
+async def test_sentence_requests_are_recognised(db):
+    """Real board posts that used to be 'not recognized'."""
+    svc, board = _hint_service(db)
+    await svc.poll()
+    for pid, text in enumerate((
+        "Can we get sheriff class please",
+        "sherrif",
+        "i need a warden training",
+        "Can you do aarf training for fire department please",
+    ), start=200):
+        await _post(board, svc, content=text, post_id=pid)
+    assert not any("not recognized" in r for r in board.replies)
+    names = sorted(
+        json.loads(r["payload"])["trainings"][0]["name"]
+        for r in await svc.requests.recent()
+    )
+    assert names == [
+        "ARFF-Training", "Environmental Game Warden",
+        "Police Supervisor / Sheriff", "Police Supervisor / Sheriff",
+    ]
+
+
+async def test_low_contribution_board_request_is_removed_and_pmd(db, monkeypatch):
+    svc, board, sent = _live_hint_service(db, monkeypatch)
+    await db.execute("UPDATE members SET contribution_rate = 0 WHERE mc_user_id = 7")
+    await svc.poll()
+    await _post(board, svc, content="HAZ")
+    rows = await svc.requests.recent()
+    assert rows[0]["status"] == "skipped"
+    assert len(sent) == 1
+    body = sent[0][2]
+    assert "contribution is 0%" in body and "minimum is 5%" in body
+    assert 'Your post: "HAZ"' in body and "Ask an admin" in body
+    assert board.replies == []
+    assert [r["post_id"] for r in await _due_deletions(db)] == [101]
+
+
+async def test_ambiguous_only_board_request_is_removed_and_pmd(db, monkeypatch):
+    svc, board, sent = _live_hint_service(db, monkeypatch)
+    await svc.poll()
+    await _post(board, svc, content="Lifeguard Training")
+    rows = await svc.requests.recent()
+    assert rows[0]["status"] == "skipped"
+    assert len(sent) == 1
+    assert "exists in multiple academy types" in sent[0][2]
+    assert board.replies == []
+    assert [r["post_id"] for r in await _due_deletions(db)] == [101]
+
+
+async def test_board_reply_groups_copies_of_one_course():
+    from fra_bot.services.trainings import _board_reply
+
+    opened = [
+        {"name": "HazMat", "building_id": 1, "dry_run": False},
+        {"name": "HazMat", "building_id": 1, "dry_run": False},
+        {"name": "SWAT", "building_id": 2, "dry_run": False},
+    ]
+    text = _board_reply("Ann", opened, [], [], pending=[])
+    assert "- HazMat: opened 2 classes in academy 1" in text
+    assert "- SWAT: opened 1 class in academy 2" in text
+    assert text.count("buildings/1") == 1
+
+
+async def test_success_pm_groups_copies(db, monkeypatch):
+    sent = []
+
+    async def fake_send(client, recipient, subject, body):
+        sent.append(body)
+        return True
+
+    monkeypatch.setattr("fra_bot.mc.messages.send_ingame_message", fake_send)
+    svc, _ = _service(db, dry_run=False)
+    opened = [{"name": "HazMat", "building_id": 1, "dry_run": False}] * 3
+    await svc._notify_ingame("Alice", opened)
+    assert "HazMat (3 classes, free)" in sent[0]
+    assert sent[0].count("buildings/1") == 1
+
+
+async def test_guide_opens_with_the_three_rules():
+    from fra_bot.services.trainings import _overview_guide
+
+    guide = _overview_guide(5.0)
+    rules = guide.index("HOW TO REQUEST (3 rules)")
+    assert rules < guide.index("More details")
+    assert "at least 5% FIRST" in guide
+    assert "Post ONLY the course name or its code" in guide
+    assert "/training" in guide
+    assert "Ask an admin" in guide
