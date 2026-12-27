@@ -33,7 +33,7 @@ Expected output (exit 0):
 
 ```
   OK  config        alliance 1621, dry_run=True
-  OK  migrations    28 tables migrated
+  OK  migrations    34 tables migrated
   OK  training      request #1 -> done (HazMat: opened)
   OK  applications  application 77 accepted and resolved
   OK  faq           'arr setup' -> FAQ #1 (score 81)
@@ -53,7 +53,7 @@ training flow is EXPECTED — it is the alliance-list fallback working.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-~800 tests, ~30 s, no network. **Green suite is the merge gate** —
+~1400 tests, ~70 s, no network. **Green suite is the merge gate** —
 this repo has no CI.
 
 ## Run (human path): the real bot

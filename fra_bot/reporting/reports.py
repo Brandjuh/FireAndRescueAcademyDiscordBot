@@ -113,6 +113,13 @@ def register_builtin_reports(registry: ReportRegistry, db: Database) -> None:
         summary = await treasury.expense_summary(period.start_iso, period.end_iso)
         result.add("Expenses", f"{summary['count']:,} rows", inline=True)
         result.add("Total spent", f"{summary['total']:,} credits", inline=True)
+        if summary["undated_count"]:
+            result.add(
+                "Not counted",
+                f"{summary['undated_total']:,} credits in "
+                f"{summary['undated_count']:,} expense(s) without a readable date",
+                inline=False,
+            )
         if summary["top"]:
             spenders = "\n".join(
                 f"• {name}: {spent:,}" for name, spent in summary["top"]

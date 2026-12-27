@@ -110,6 +110,14 @@ async def finance_page(request: web.Request) -> web.Response:
             "of the ledger ingested so far."
         )
 
+    if spent_month["undated_count"]:
+        notes.append(
+            f"Not counted in this month's spend: "
+            f"{spent_month['undated_total']:,} credits in "
+            f"{spent_month['undated_count']:,} expense(s) without a "
+            "readable date."
+        )
+
     where = ""
     params: list = []
     if query:

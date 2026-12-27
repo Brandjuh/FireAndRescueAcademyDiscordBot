@@ -813,13 +813,18 @@ class TreasuryRepo:
         ) as cur:
             return await cur.fetchone()
 
-    async def balance_at(self, cutoff_iso: str) -> aiosqlite.Row | None:
+    async def balance_at(
+        self, cutoff_iso: str, *, not_before_iso: str | None = None
+    ) -> aiosqlite.Row | None:
         """The newest balance recorded at or before ``cutoff_iso`` — the
-        overview reports' 'balance at period start' and forecast anchor."""
+        overview reports' 'balance at period start' and forecast anchor.
+
+        ``not_before_iso`` rejects a reading older than that, so a gap in
+        the ledger reads as "unknown" instead of a weeks-old balance."""
         async with self._db.conn.execute(
             "SELECT * FROM treasury_balance WHERE scraped_at <= ? "
-            "ORDER BY scraped_at DESC LIMIT 1",
-            (cutoff_iso,),
+            "AND scraped_at >= ? ORDER BY scraped_at DESC LIMIT 1",
+            (cutoff_iso, not_before_iso or ""),
         ) as cur:
             return await cur.fetchone()
 
@@ -978,7 +983,11 @@ class TreasuryRepo:
         Bounded periods filter strictly on ``event_at`` (half-open end);
         the all-time query (start=None) COALESCEs to ``scraped_at`` so
         rows whose ledger date could not be inferred still count — the
-        all-time total must match the stored ledger."""
+        all-time total must match the stored ledger.
+
+        ``undated_count`` / ``undated_total`` cover the rows a bounded
+        period leaves out for lack of a date, attributed by when they were
+        scraped, so reports can say the total is incomplete."""
         if start_iso:
             where = "event_at >= ? AND event_at < ?"
             params: list[Any] = [start_iso, end_iso]
@@ -997,7 +1006,20 @@ class TreasuryRepo:
             (*params, top),
         ) as cur:
             spenders = [(r["username"], r["spent"]) for r in await cur.fetchall()]
-        return {"count": row["n"], "total": row["total"], "top": spenders}
+        undated_count = undated_total = 0
+        if start_iso:
+            async with self._db.conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total "
+                "FROM expenses WHERE event_at IS NULL "
+                "AND scraped_at >= ? AND scraped_at < ?",
+                (start_iso, end_iso),
+            ) as cur:
+                undated = await cur.fetchone()
+            undated_count, undated_total = undated["n"], undated["total"]
+        return {
+            "count": row["n"], "total": row["total"], "top": spenders,
+            "undated_count": undated_count, "undated_total": undated_total,
+        }
 
     # -- expenses backfill staging ---------------------------------------
     # Rows are appended in DISPLAY order (newest first) while walking
