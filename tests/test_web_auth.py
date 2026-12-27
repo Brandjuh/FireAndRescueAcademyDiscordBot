@@ -134,3 +134,24 @@ async def test_resolve_password_generates_once_and_env_wins(
         assert await resolve_password(db) == "operator-choice"
     finally:
         await db.close()
+
+
+async def test_accented_password_works(tmp_path, cfg, monkeypatch):
+    monkeypatch.setattr(auth.asyncio, "sleep", _no_sleep)
+    db = Database(tmp_path / "accent.sqlite3")
+    await db.connect()
+    client = TestClient(TestServer(build_app(FakeBot(db, cfg), password="gehéim")))
+    await client.start_server()
+    try:
+        wrong = await client.post("/login", data={"password": "geheim"})
+        assert wrong.status == 403
+        right = await client.post(
+            "/login", data={"password": "gehéim"}, allow_redirects=False)
+        assert right.status == 302 and right.headers["Location"] == "/"
+    finally:
+        await client.close()
+        await db.close()
+
+
+async def _no_sleep(_seconds):
+    return None

@@ -122,6 +122,11 @@ async def perform_update() -> UpdateResult:
     """Fetch and fast-forward the current branch, install deps.
 
     Does NOT restart — the caller triggers the re-exec after messaging.
+
+    When the dependency install fails, the checkout goes back to the old
+    revision and the update counts as failed. Otherwise the bot would
+    restart on code whose packages are missing, and the next update would
+    see no new commits and never retry the install.
     """
     repo = REPO_ROOT
     if not (repo / ".git").exists():
@@ -163,7 +168,26 @@ async def perform_update() -> UpdateResult:
         sys.executable, "-m", "pip", "install", "-q", "-r",
         str(repo / "requirements.txt"), cwd=repo, timeout=300,
     )
-    pip_note = "dependencies up to date" if code == 0 else "⚠️ pip install had issues"
+    if code != 0:
+        # --keep (not --hard) leaves local edits on the Pi alone; it refuses
+        # rather than overwrite them.
+        back, back_out = await _run(
+            "git", "reset", "--keep", old_rev, cwd=repo, timeout=60
+        )
+        # The tail holds pip's actual error; the head is progress noise.
+        if back == 0:
+            return UpdateResult(
+                False, False, old_rev, old_rev,
+                f"Dependency install failed — still on {old_rev}, nothing "
+                "restarted. Run the update again to retry.",
+                pip_out[-1400:],
+            )
+        return UpdateResult(
+            False, False, old_rev, new_rev,
+            f"Dependency install failed and going back to {old_rev} failed "
+            "too — do NOT restart; fix the checkout over SSH first",
+            f"{back_out[-500:]}\n\n{pip_out[-900:]}",
+        )
 
     return UpdateResult(
         True,
@@ -171,7 +195,7 @@ async def perform_update() -> UpdateResult:
         old_rev,
         new_rev,
         f"Updated {old_rev} → {new_rev} on {branch}",
-        f"{log_out}\n\n{pip_note}" + ("" if code == 0 else f"\n{pip_out[:800]}"),
+        f"{log_out}\n\ndependencies up to date",
     )
 
 

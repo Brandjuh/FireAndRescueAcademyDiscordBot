@@ -75,6 +75,11 @@ def _treasury_section(result: ReportResult, data: OverviewData) -> None:
         if data.top_spender:
             line += f" — most by {data.top_spender[0]}"
         lines.append(line)
+    if data.spent_undated_rows:
+        lines.append(
+            f"Not counted: {data.spent_undated_total:,} credits in "
+            f"{data.spent_undated_rows} expense(s) without a readable date"
+        )
     if lines:
         result.add("💰 Treasury", "\n".join(lines))
 

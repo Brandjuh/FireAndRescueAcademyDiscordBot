@@ -642,3 +642,78 @@ async def test_a_stale_stored_batch_stops_blocking_the_truth(db):
         "daily", "2026-08-21", [{"username": "A", "amount": 1_000}],
     ) is True
     assert await treasury.snapshot_total("daily", "2026-08-21") == 1_000
+
+
+async def _balance(db, funds, days_ago):
+    await db.execute(
+        "INSERT INTO treasury_balance (total_funds, scraped_at) VALUES (?, ?)",
+        (funds, _iso(days_ago)),
+    )
+
+
+def _yesterday_edges():
+    """(start, end) of "yesterday" as days before NOW."""
+    period = resolve_period("yesterday", now=NOW)
+    day = dt.timedelta(days=1)
+    return (NOW - period.start) / day, (NOW - period.end) / day
+
+
+async def test_balance_change_uses_readings_near_the_period_edges(db):
+    start, end = _yesterday_edges()
+    await _balance(db, 1_000, start + 0.02)
+    await _balance(db, 1_300, end + 0.02)
+    period = resolve_period("yesterday", now=NOW)
+    data = await gather_overview(db, period, admin=False, now=NOW)
+    assert data.balance_change == 300
+
+
+async def test_balance_change_is_unknown_across_a_ledger_gap(db):
+    start, end = _yesterday_edges()
+    # Opening reading weeks old: not "yesterday's" change.
+    await _balance(db, 1_000, start + 20)
+    await _balance(db, 1_300, end + 0.02)
+    period = resolve_period("yesterday", now=NOW)
+    data = await gather_overview(db, period, admin=False, now=NOW)
+    assert data.balance == 1_300
+    assert data.balance_change is None
+
+
+async def test_balance_change_is_unknown_when_the_closing_reading_is_stale(db):
+    start, _ = _yesterday_edges()
+    await _balance(db, 1_000, start + 0.02)  # nothing recorded since
+    period = resolve_period("yesterday", now=NOW)
+    data = await gather_overview(db, period, admin=False, now=NOW)
+    assert data.balance_change is None
+
+
+async def test_outlook_skips_the_treasury_across_a_ledger_gap(db):
+    await _balance(db, 2_000_000, 40)
+    await _balance(db, 1_300_000, 0.05)
+    period = resolve_period("yesterday", now=NOW)
+    data = await gather_overview(db, period, admin=False, now=NOW)
+    assert not any("Treasury" in line for line in data.outlook)
+
+
+async def test_undated_expenses_are_named_not_dropped(db):
+    _, end = _yesterday_edges()
+    for event_at, amount in ((_iso(end + 0.1), 100), (None, 900)):
+        await db.execute(
+            "INSERT INTO expenses (signature, raw_date, event_at, username, "
+            "amount, description, scraped_at) VALUES (?, '?', ?, 'A', ?, '', ?)",
+            (str(amount), event_at, amount, _iso(end + 0.1)),
+        )
+    period = resolve_period("yesterday", now=NOW)
+    data = await gather_overview(db, period, admin=False, now=NOW)
+    assert (data.spent_total, data.spent_rows) == (100, 1)
+    assert (data.spent_undated_total, data.spent_undated_rows) == (900, 1)
+
+    from fra_bot.reporting.overview import _treasury_section
+    from fra_bot.reporting.reports import ReportResult
+
+    result = ReportResult(title="t")
+    _treasury_section(result, data)
+    assert "Not counted: 900 credits in 1 expense(s)" in str(vars(result))
+
+    # The all-time total already includes them, so nothing is "missing".
+    summary = await TreasuryRepo(db).expense_summary(None, _iso(0))
+    assert summary["total"] == 1000 and summary["undated_count"] == 0

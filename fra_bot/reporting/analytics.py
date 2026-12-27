@@ -54,6 +54,15 @@ TAX_MINIMUM = 5.0
 #: History window for the pace-based forecasts.
 FORECAST_LOOKBACK_DAYS = 14
 
+#: The treasury sync records a balance every half hour or so. A reading may
+#: stand in for a period edge when it is at most this old, or a quarter of
+#: the period for long ones; anything older means the ledger has a gap.
+BALANCE_MIN_TOLERANCE = dt.timedelta(hours=6)
+
+
+def balance_tolerance(span: dt.timedelta) -> dt.timedelta:
+    return max(BALANCE_MIN_TOLERANCE, span / 4)
+
 
 @dataclass
 class Metric:
@@ -113,6 +122,8 @@ class OverviewData:
     balance_change: int | None = None
     spent_total: int = 0
     spent_rows: int = 0
+    spent_undated_total: int = 0  # not in spent_total: no readable date
+    spent_undated_rows: int = 0
     top_spender: tuple[str, int] | None = None
 
     # Game activity (alliance logs)
@@ -223,12 +234,22 @@ async def gather_overview(
     if balance_row is not None:
         data.balance = balance_row["total_funds"]
         if period.start_iso:
-            opening = await treasury.balance_at(period.start_iso)
-            if opening is not None:
+            # Both edges need a reading close by: across a gap in the
+            # ledger the "change" would silently span days or weeks more.
+            tolerance = balance_tolerance(period.end - period.start)
+            opening = await treasury.balance_at(
+                period.start_iso,
+                not_before_iso=(period.start - tolerance).isoformat(
+                    timespec="seconds"),
+            )
+            closing_floor = (period.end - tolerance).isoformat(timespec="seconds")
+            if opening is not None and balance_row["scraped_at"] >= closing_floor:
                 data.balance_change = data.balance - opening["total_funds"]
     spend = await treasury.expense_summary(period.start_iso, period.end_iso)
     data.spent_total = spend["total"]
     data.spent_rows = spend["count"]
+    data.spent_undated_total = spend["undated_total"]
+    data.spent_undated_rows = spend["undated_count"]
     if spend["top"]:
         data.top_spender = spend["top"][0]
 
@@ -423,8 +444,18 @@ async def _outlook(db: Database, data: OverviewData, now) -> list[str]:
         )
 
     # Treasury trajectory from the balance ledger.
-    balance_then = await treasury.balance_at(lookback_start)
-    balance_now = await treasury.balance_at(now_iso)
+    # Skipped when either end falls in a ledger gap (no honest pace then).
+    tolerance = balance_tolerance(dt.timedelta(days=FORECAST_LOOKBACK_DAYS))
+    balance_then = await treasury.balance_at(
+        lookback_start,
+        not_before_iso=(
+            now - dt.timedelta(days=FORECAST_LOOKBACK_DAYS) - tolerance
+        ).isoformat(timespec="seconds"),
+    )
+    balance_now = await treasury.balance_at(
+        now_iso,
+        not_before_iso=(now - tolerance).isoformat(timespec="seconds"),
+    )
     if balance_then is not None and balance_now is not None:
         drift = balance_now["total_funds"] - balance_then["total_funds"]
         if drift or balance_now["total_funds"]:

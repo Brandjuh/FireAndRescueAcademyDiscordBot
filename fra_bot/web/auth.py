@@ -116,7 +116,12 @@ async def post_login(request: web.Request) -> web.Response:
         )
     form = await request.post()
     attempt = str(form.get("password") or "")
-    if not hmac.compare_digest(attempt, password):
+    # Compare bytes: compare_digest raises TypeError on non-ASCII str, which
+    # turned every login into a 500 when the password held an accent.
+    if not hmac.compare_digest(
+        attempt.encode("utf-8", "surrogatepass"),
+        password.encode("utf-8", "surrogatepass"),
+    ):
         store.record_failure()
         await asyncio.sleep(0.5)  # flat cost per wrong guess
         return web.Response(
