@@ -61,6 +61,14 @@ class StateRepo:
     async def delete(self, key: str) -> None:
         await self._db.execute("DELETE FROM scraper_state WHERE key = ?", (key,))
 
+    async def with_prefix(self, prefix: str) -> list[tuple[str, str]]:
+        async with self._db.conn.execute(
+            "SELECT key, value FROM scraper_state "
+            "WHERE substr(key, 1, ?) = ? ORDER BY key",
+            (len(prefix), prefix),
+        ) as cur:
+            return [(r["key"], r["value"]) for r in await cur.fetchall()]
+
 
 class RunsRepo:
     """Audit log of scrape runs, also used to find the latest snapshot."""
@@ -2667,6 +2675,8 @@ class SanctionsRepo:
     _COUNTABLE_WHERE = (
         "status IN ('active', 'expired') "
         "AND source NOT IN ('tax', 'escalation') "
+        "AND NOT (source = 'dossier' "
+        "AND sanction_type = 'Warning - Verbal warning') "
         "AND (sanction_type LIKE 'Warning%' OR sanction_type LIKE 'Mute%')"
     )
 
@@ -2828,6 +2838,20 @@ class SanctionsRepo:
             )
         return n == 1
 
+    async def void(self, sanction_id: int, *, by: str, detail: str) -> bool:
+        """Retire an active record whose action never happened (the game
+        refused it). 'dismissed', so nothing treats it as carried out."""
+        n = await self._db.execute(
+            "UPDATE sanctions SET status = 'dismissed', revoked_at = ?, "
+            "revoked_by = ? WHERE id = ? AND status = 'active'",
+            (utcnow_iso(), by, sanction_id),
+        )
+        if n == 1:
+            await self.add_history(
+                sanction_id, action="dismissed", actor=by, detail=detail,
+            )
+        return n == 1
+
     async def expire_due_mutes(self, now_iso: str) -> list[aiosqlite.Row]:
         """Book the active→expired transition for timed mutes whose
         expiry passed. The GAME lifts a timed chat ban itself — this is
@@ -2879,6 +2903,11 @@ class SanctionsRepo:
         if row["status"] not in ("active", "expired"):
             return False
         if (row["source"] or "manual") in ("tax", "escalation"):
+            return False
+        if (
+            row["source"] == "dossier"
+            and row["sanction_type"] == "Warning - Verbal warning"
+        ):
             return False
         return str(row["sanction_type"] or "").startswith(("Warning", "Mute"))
 

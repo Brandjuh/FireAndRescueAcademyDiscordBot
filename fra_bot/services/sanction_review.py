@@ -175,6 +175,19 @@ class SanctionReviewService:
             result["skipped_recorded"] += 1
             return None
 
+        # A Ban given through /dossier removes the member as well; the
+        # game logs that as a plain kick.
+        if row["action_key"] == "kicked_from_alliance":
+            ban = await self.sanctions.find_matching(
+                mc_user_id=int(mc_user_id) if mc_user_id is not None else None,
+                name=name, sanction_type="Ban",
+                created_after_iso=self._iso_before(
+                    event_iso, DUPLICATE_LOOKBACK_HOURS),
+            )
+            if ban is not None and ban["source"] == "dossier":
+                result["skipped_own"] += 1
+                return None
+
         discord_user_id = None
         if mc_user_id is not None:
             link = await self.links.get_by_mc(int(mc_user_id))
