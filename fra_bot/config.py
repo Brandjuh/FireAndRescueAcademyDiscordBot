@@ -440,9 +440,11 @@ class AnnouncementsConfig:
     interval_minutes: int = 60
 
 
+#: The route, not a link: links do not open from the game chat.
 DEFAULT_TRAINING_HELP_GAME = (
-    "{name} You can request a training in our board topic, "
-    "the bot will start it for you: {link}"
+    "{name} You can request a training yourself. Go to Menu > Alliance > "
+    "Board and open the topic [REQUEST] Training. Read the first post, then "
+    "reply with the class you need. The bot will start it for you."
 )
 DEFAULT_TRAINING_HELP_DISCORD = (
     "🎓 You can request a training in {channel}, the bot will start it for you."
@@ -452,7 +454,7 @@ DEFAULT_TRAINING_HELP_DISCORD = (
 @dataclass(frozen=True)
 class TrainingHelpConfig:
     """Answer "how do I start a training?" automatically: in the game chat
-    with a link to the training board topic (needs the chat bridge, honours
+    with the route to the training board topic (needs the chat bridge, honours
     ``dry_run``), in Discord with a pointer to ``request_channel_id``.
     Both sides are off by default; every value is read live."""
     game_enabled: bool = False

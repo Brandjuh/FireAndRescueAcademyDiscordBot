@@ -176,15 +176,15 @@ automation:
     message: "/w {name} Welcome! Please check your DM for more information."
   training_help:
     # Answer members who ask how to start a training (or ask for one to be
-    # started). In-game: one public chat post with a link to the training
-    # board topic (automation.training.thread_id); needs the chat bridge to
+    # started). In-game: one public chat post with the route to the training
+    # board topic (links do not open from the game chat); needs the chat bridge to
     # be on and honours dry_run. Discord: a reply pointing to
     # request_channel_id, in every channel the bot can read. The same person
     # is answered at most once per 5 minutes. Empty message = built-in text.
     game_enabled: false
     discord_enabled: false
     request_channel_id: 1421627971831070730
-    game_message: ""        # {name} = asker, {link} = board topic
+    game_message: ""        # {name} = asker
     discord_message: ""     # {channel} = request channel
   leave_feedback:
     # Ask members who LEFT the alliance on their own (alliance log "Left the
