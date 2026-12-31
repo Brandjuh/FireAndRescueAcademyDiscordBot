@@ -108,12 +108,6 @@ class ReportingCog(commands.Cog):
         if not 2015 <= year <= now.year:
             await ctx.send(f"⚠️ Pick a year up to {now.year}, like `!fra year {now.year}`.")
             return
-        # Names and amounts of every member: only where admins read along.
-        admin_channels = {
-            getattr(self.bot.cfg.discord.channels, key, 0)
-            for key in ("admin_log", "admin_reports", "admin_actions")
-        } - {0, None}
-        target = ctx.channel if ctx.channel.id in admin_channels else ctx.author
         async with ctx.typing():
             try:
                 problem = await self.bot.treasury_sync.fetch_finished_months(year)
@@ -129,18 +123,7 @@ class ReportingCog(commands.Cog):
                     io.BytesIO(donations_csv(data).encode("utf-8-sig")),
                     f"donations-{year}.csv",
                 ))
-            try:
-                await target.send(
-                    embed=render_report(year_report(data)), files=files
-                )
-            except discord.Forbidden:
-                await ctx.send(
-                    "⚠️ I could not DM you. Allow DMs from this server, or run "
-                    "this in the admin log channel."
-                )
-                return
-        if target is ctx.author and ctx.guild is not None:
-            await ctx.send(f"📬 The {year} numbers are in your DMs.")
+            await ctx.send(embed=render_report(year_report(data)), files=files)
 
     # -- scheduled reports ----------------------------------------------
 
