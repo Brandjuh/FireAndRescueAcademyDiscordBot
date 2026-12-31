@@ -603,6 +603,14 @@ commands; those are unchanged. Everything opens privately.
   anything.
 * **Manage sanction** (admins only) edits the reason and notes, changes a
   warning's type, or revokes.
+* **Unlink Discord** (admins only) breaks the link between the Discord
+  account and the in-game id and takes the verified role off, like
+  `!unlink`.
+
+A ban given **in the game** ("not allowed to apply", also for somebody
+who already left) is imported from the alliance log as an unverified Ban,
+dated when it happened, and shown on the dossier straight away. "Allowed
+to apply" lifts it again.
 
 ### Leave feedback ("why did you leave?")
 

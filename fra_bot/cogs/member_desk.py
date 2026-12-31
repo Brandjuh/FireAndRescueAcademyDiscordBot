@@ -57,7 +57,8 @@ class ActionDraft:
 # -- embeds ----------------------------------------------------------------
 
 def standing_text(standing: Standing, threshold: int) -> str:
-    lines = [
+    lines = [f"⛔ **{standing.ban}**"] if standing.ban else []
+    lines += [
         f"Counts towards removal: **{standing.counting} of {threshold}**",
         f"Verbal warnings: {standing.verbal} (on file, not counted)",
     ]
@@ -158,7 +159,7 @@ async def _admin_only(interaction: discord.Interaction) -> bool:
     if _is_admin_interaction(interaction):
         return True
     await interaction.response.send_message(
-        "Only admins can change or revoke sanctions.", ephemeral=True
+        "Only admins can do this.", ephemeral=True
     )
     return False
 
@@ -202,6 +203,8 @@ class DeskView(_DeskView):
             (self.mute, "mute"), (self.kick, "kick"), (self.ban, "ban"),
         ):
             button.disabled = cog.desk.blocked(person, action) is not None
+        if person.mc_user_id is None or person.discord_id is None:
+            self.remove_item(self.unlink)
 
     @discord.ui.button(label="Overview", emoji="📇", row=0)
     async def overview(self, interaction, button) -> None:
@@ -241,6 +244,11 @@ class DeskView(_DeskView):
     async def manage(self, interaction, button) -> None:
         if await _admin_only(interaction):
             await self.cog.pick_sanction(interaction, self.person)
+
+    @discord.ui.button(label="Unlink Discord (admin)", emoji="🔗", row=2)
+    async def unlink(self, interaction, button) -> None:
+        if await _admin_only(interaction):
+            await self.cog.confirm_unlink(interaction, self.person)
 
 
 class ReasonModal(discord.ui.Modal, title="Reason and notes"):
@@ -768,6 +776,58 @@ class MemberDeskCog(commands.Cog):
             interaction, person, row["id"],
             notice=f"↩️ Revoked.{note}" if ok else f"⚠️ Not revoked: {note}",
         )
+
+    # -- the Discord link (admins) -------------------------------------------
+
+    async def confirm_unlink(self, interaction, person: Person) -> None:
+        async def yes(inter) -> None:
+            if await _admin_only(inter):
+                await self.unlink(inter, person)
+
+        async def no(inter) -> None:
+            await self.show(inter, person)
+
+        await self._render(interaction, embed=discord.Embed(
+            title=f"Unlink {person.name}?"[:256],
+            description=(
+                f"<@{person.discord_id}> is no longer linked to game id "
+                f"`{person.mc_user_id}` and loses the verified role. "
+                "Sanctions stay on record. They can verify again with "
+                "`!verify`."
+            ),
+            colour=discord.Colour.red(),
+        ), view=ConfirmView(self, person, "Yes, unlink", yes, no))
+
+    async def unlink(self, interaction, person: Person) -> None:
+        await interaction.response.edit_message(
+            content="⏳ Working on it…", embed=None, view=None)
+        by = interaction.user.display_name
+        # The link may have changed while the question was open.
+        current = await self.desk.refresh(person)
+        if current.discord_id != person.discord_id:
+            await self.show(interaction, current, notice=(
+                "⚠️ The link changed in the meantime, nothing was unlinked."))
+            return
+        sync = self.bot.get_cog("MemberSyncCog")
+        if sync is None:
+            await self.show(interaction, current, notice=(
+                "⚠️ Not unlinked: member verification is not running."))
+            return
+        removed, role_ok = await sync.remove_link(person.discord_id, by=by)
+        notice = "⚠️ There was no link to remove."
+        if removed:
+            await self.bot.log_member_action(
+                action="unlinked",
+                detail=f"MC {person.mc_user_id} (by {by})",
+                discord_user_id=person.discord_id,
+                mc_user_id=person.mc_user_id, actor_name=person.name,
+            )
+            notice = f"✅ Unlinked from <@{person.discord_id}>."
+        if not role_ok:
+            notice += (
+                "\n⚠️ The verified role could not be removed; take it off "
+                "by hand.")
+        await self.show(interaction, person, notice=notice)
 
 
 async def setup(bot) -> None:

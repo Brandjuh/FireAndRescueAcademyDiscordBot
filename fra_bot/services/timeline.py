@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from ..db.database import Database
 from ..db.repos import LinksRepo, MemberActionsRepo, SanctionsRepo
+from .sanction_rules import effective_status
 
 #: Alliance-log action keys that belong in a PERSON's audit timeline
 #: (the reference set, plus this bot's more granular admin-role keys).
@@ -140,7 +141,8 @@ async def build_timeline(
         mc_user_id=mc_user_id, discord_user_id=discord_user_id,
         name=name, limit=100,
     ):
-        suffix = " (revoked)" if row["status"] != "active" else ""
+        status = effective_status(row)
+        suffix = f" ({status})" if status != "active" else ""
         events.append(TimelineEvent(
             at=row["created_at"],
             icon="🚨",

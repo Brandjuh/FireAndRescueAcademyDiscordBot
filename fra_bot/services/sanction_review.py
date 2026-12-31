@@ -16,6 +16,10 @@ Reference behaviours kept:
   is never replayed as a flood of stale reviews,
 * a same-type sanction recorded for the member in the last 6 hours means
   the admin already logged it manually — skipped as a duplicate,
+* a "not allowed to apply" entry is the game's BAN — the only thing an
+  admin can still do to somebody who already left. It imports as a Ban,
+  dated when it happened; "allowed to apply" lifts it again. The first
+  pass that knows about bans also picks up the ones already in the log,
 * many imports in one pass collapse into one bulk notice.
 """
 
@@ -40,7 +44,11 @@ log = logging.getLogger(__name__)
 GAME_LOG_SANCTION_ACTIONS: dict[str, tuple[str, str]] = {
     "kicked_from_alliance": ("Kick", "Kicked from the alliance"),
     "chat_ban_set": ("Mute", "Chat ban set"),
+    "not_allowed_to_apply": ("Ban", "Not allowed to apply for the alliance"),
 }
+_BAN, _BAN_LIFTED = "not_allowed_to_apply", "allowed_to_apply"
+#: Set once the bans that predate the ban import have been picked up.
+BANS_BACKFILLED_KEY = "sanction_review_bans_backfilled"
 
 CHECKPOINT_KEY = "sanction_review_last_log_id"
 #: A same-type sanction recorded within this window counts as "already
@@ -94,35 +102,107 @@ class SanctionReviewService:
         if last_raw is None:
             # First run: start at the tail, never replay history.
             await self.state.set(CHECKPOINT_KEY, str(tail_id))
+            await self.state.set(BANS_BACKFILLED_KEY, utcnow_iso())
             result["bootstrapped"] = True
             return result
         last_id = int(last_raw or 0)
+        if await self.state.get(BANS_BACKFILLED_KEY) is None:
+            async with self._db.conn.execute(
+                "SELECT * FROM alliance_logs WHERE id <= ? AND action_key = ? "
+                "ORDER BY COALESCE(event_at, scraped_at) DESC, id DESC",
+                (last_id, _BAN),
+            ) as cur:
+                await self._process(list(await cur.fetchall()), result)
+            await self.state.set(BANS_BACKFILLED_KEY, utcnow_iso())
         if tail_id <= last_id:
             return result
 
-        keys = ",".join("?" for _ in GAME_LOG_SANCTION_ACTIONS)
+        wanted = (*GAME_LOG_SANCTION_ACTIONS, _BAN_LIFTED)
+        keys = ",".join("?" for _ in wanted)
         async with self._db.conn.execute(
             f"SELECT * FROM alliance_logs WHERE id > ? AND action_key IN ({keys}) "
             "ORDER BY id ASC",
-            (last_id, *GAME_LOG_SANCTION_ACTIONS),
+            (last_id, *wanted),
         ) as cur:
             rows = list(await cur.fetchall())
 
+        await self._process(rows, result)
+        await self.state.set(CHECKPOINT_KEY, str(tail_id))
+        return result
+
+    async def _process(self, rows: list, result: dict) -> None:
         for row in rows:
             try:
+                if row["action_key"] == _BAN_LIFTED:
+                    await self._lift_bans(row)
+                    continue
                 review = await self._import_row(row, result)
                 if review is not None:
                     result["created"].append(review)
             except Exception:  # noqa: BLE001 — one bad row must not stop the scan
                 log.exception("sanction review: log row %s failed", row["id"])
-        await self.state.set(CHECKPOINT_KEY, str(tail_id))
-        return result
+
+    async def _open_bans(self, mc_user_id, name: str | None) -> list:
+        return [
+            r for r in await self.sanctions.for_member(
+                mc_user_id=int(mc_user_id) if mc_user_id is not None else None,
+                name=name, limit=200,
+            )
+            if r["sanction_type"] == "Ban"
+            and r["status"] in ("active", "unverified")
+        ]
+
+    async def _lift_bans(self, row) -> None:
+        """"Allowed to apply": the game ban is over. Only bans that came
+        from the log — one an admin gave through the bot stays theirs."""
+        when = row["event_at"] or row["scraped_at"]
+        by = f"MissionChief log: {row['executed_name'] or '?'}"
+        for ban in await self._open_bans(
+            row["affected_mc_id"], row["affected_name"]
+        ):
+            if ban["source"] != "game_log" or ban["created_at"] > when:
+                continue
+            if ban["status"] == "active":
+                await self.sanctions.revoke(
+                    ban["id"], revoked_by=by, detail="allowed to apply again")
+            else:
+                await self.sanctions.resolve_review(
+                    ban["id"], confirm=False, by=by)
+
+    async def _lifted_later(self, row) -> bool:
+        """Was this ban lifted again further on in the log? Judged on
+        event time: history pages are stored newest first."""
+        clauses, params = [], []
+        if row["affected_mc_id"] is not None:
+            clauses.append("affected_mc_id = ?")
+            params.append(row["affected_mc_id"])
+        if row["affected_name"]:
+            clauses.append("affected_name = ? COLLATE NOCASE")
+            params.append(row["affected_name"])
+        if not clauses:
+            return False
+        async with self._db.conn.execute(
+            "SELECT 1 FROM alliance_logs WHERE action_key = ? "
+            "AND COALESCE(event_at, scraped_at) > ? "
+            f"AND ({' OR '.join(clauses)}) LIMIT 1",
+            (_BAN_LIFTED, row["event_at"] or row["scraped_at"], *params),
+        ) as cur:
+            return await cur.fetchone() is not None
 
     async def _import_row(self, row, result: dict) -> dict | None:
         sanction_type, reason_detail = GAME_LOG_SANCTION_ACTIONS[row["action_key"]]
         mc_user_id = row["affected_mc_id"]
         name = row["affected_name"]
         event_iso = row["event_at"] or utcnow_iso()
+
+        is_ban = row["action_key"] == _BAN
+        if is_ban:
+            # A ban lasts, so no time window: one open ban is enough.
+            if await self._open_bans(mc_user_id, name):
+                result["skipped_recorded"] += 1
+                return None
+            if await self._lifted_later(row):
+                return None
 
         # The bot's own tax auto-kick: fully documented already — skip.
         # Matched on MC id OR name: the log row of a kicked member often
@@ -214,6 +294,10 @@ class SanctionReviewService:
             reason=reason_detail,
             notes=notes,
             status="unverified",
+            source="game_log",
+            created_at=(
+                row["event_at"] or row["scraped_at"] if is_ban else None
+            ),
         )
         return {
             "sanction_id": sanction_id,
