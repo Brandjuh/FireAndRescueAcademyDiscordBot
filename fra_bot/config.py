@@ -406,6 +406,9 @@ class AutomationConfig:
     announcements: "AnnouncementsConfig" = field(
         default_factory=lambda: AnnouncementsConfig()
     )
+    training_help: "TrainingHelpConfig" = field(
+        default_factory=lambda: TrainingHelpConfig()
+    )
 
 
 @dataclass(frozen=True)
@@ -428,6 +431,28 @@ class AnnouncementsConfig:
     Honours ``dry_run``; both values are read live."""
     enabled: bool = False
     interval_minutes: int = 60
+
+
+DEFAULT_TRAINING_HELP_GAME = (
+    "{name} You can request a training in our board topic, "
+    "the bot will start it for you: {link}"
+)
+DEFAULT_TRAINING_HELP_DISCORD = (
+    "🎓 You can request a training in {channel}, the bot will start it for you."
+)
+
+
+@dataclass(frozen=True)
+class TrainingHelpConfig:
+    """Answer "how do I start a training?" automatically: in the game chat
+    with a link to the training board topic (needs the chat bridge, honours
+    ``dry_run``), in Discord with a pointer to ``request_channel_id``.
+    Both sides are off by default; every value is read live."""
+    game_enabled: bool = False
+    discord_enabled: bool = False
+    request_channel_id: int = 1421627971831070730
+    game_message: str = DEFAULT_TRAINING_HELP_GAME
+    discord_message: str = DEFAULT_TRAINING_HELP_DISCORD
 
 
 DEFAULT_WELCOME_MESSAGE = (
@@ -893,6 +918,28 @@ def load_config(path: str | Path = "config.yaml") -> Config:
                     _get(raw, "automation", "welcome", "message",
                          default=DEFAULT_WELCOME_MESSAGE)
                 ) or DEFAULT_WELCOME_MESSAGE,
+            ),
+            training_help=TrainingHelpConfig(
+                game_enabled=bool(
+                    _get(raw, "automation", "training_help", "game_enabled",
+                         default=False)
+                ),
+                discord_enabled=bool(
+                    _get(raw, "automation", "training_help", "discord_enabled",
+                         default=False)
+                ),
+                request_channel_id=int(
+                    _get(raw, "automation", "training_help",
+                         "request_channel_id", default=1421627971831070730)
+                ),
+                game_message=str(
+                    _get(raw, "automation", "training_help", "game_message",
+                         default="")
+                ) or DEFAULT_TRAINING_HELP_GAME,
+                discord_message=str(
+                    _get(raw, "automation", "training_help", "discord_message",
+                         default="")
+                ) or DEFAULT_TRAINING_HELP_DISCORD,
             ),
             leave_feedback=LeaveFeedbackConfig(
                 enabled=bool(
