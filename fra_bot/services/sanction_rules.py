@@ -32,6 +32,10 @@ UNDER_WARNING_DAYS = 30
 REAPPLY_BLOCK_DAYS = 60
 
 
+#: The one warning type without official weight.
+VERBAL_WARNING = "Warning - Verbal warning"
+
+
 @dataclass(frozen=True)
 class CocRule:
     code: str
@@ -383,6 +387,8 @@ def is_countable_offense(row) -> bool:
     if (_field(row, "source") or "manual") in ("tax", "escalation"):
         return False
     stype = str(_field(row, "sanction_type") or "")
+    if _field(row, "source") == "dossier" and stype == VERBAL_WARNING:
+        return False  # /dossier: verbal warnings are on file, not counted
     return stype.startswith(("Warning", "Mute"))
 
 

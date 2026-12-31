@@ -41,7 +41,8 @@ _STATUS_KINDS = {
 }
 #: Stored statuses offered in the filter (display adds derived expiry).
 _STATUSES = ("active", "unverified", "expired", "revoked", "dismissed")
-_SOURCES = ("manual", "panel", "web", "game_log", "tax", "escalation")
+_SOURCES = ("manual", "panel", "web", "game_log", "tax", "escalation",
+            "dossier")
 
 
 def _status_badge(row) -> str:

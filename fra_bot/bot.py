@@ -159,6 +159,12 @@ class FRABot(commands.Bot):
         from .services.sanctions import SanctionService
 
         self.sanction_service = SanctionService(cfg, self.mc, self.db)
+        # /dossier: find anyone, act on them, prove removals on the roster.
+        from .services.member_desk import MemberDeskService
+
+        self.member_desk = MemberDeskService(
+            cfg, self.mc, self.db, self.sanction_service,
+        )
         # The missions-database forum: every einsaetze.json mission as a
         # tagged forum post, synced daily.
         from .services.missions_forum import MissionsForumService
@@ -281,6 +287,7 @@ class FRABot(commands.Bot):
         from .cogs.timeline import TimelineCog
         from .cogs.dossier import DossierCog, DossierPanelView
         from .cogs.eventpinger import EventPingerCog
+        from .cogs.member_desk import MemberDeskCog
         from .cogs.membersync import MemberSyncCog
         from .cogs.missions import MissionPanelView, MissionsCog
         from .cogs.notifications import NotificationsCog
@@ -309,6 +316,7 @@ class FRABot(commands.Bot):
         await self.add_cog(TrainingHelpCog(self))
         await self.add_cog(SanctionsCog(self))
         await self.add_cog(TimelineCog(self))
+        await self.add_cog(MemberDeskCog(self))
         await self.add_cog(FaqCog(self))
         await self.add_cog(ProfileCog(self))
         await self.add_cog(GameSyncCog(self))
@@ -1009,6 +1017,7 @@ class FRABot(commands.Bot):
             if cog is not None:
                 await cog.post_reviews(result["created"])
         lines = await self.sanction_service.sweep()
+        lines += await self.member_desk.sweep()
         if lines:
             await self.notify_admin(
                 "⚖️ **Sanctions**\n" + "\n".join(lines)[:1800]
