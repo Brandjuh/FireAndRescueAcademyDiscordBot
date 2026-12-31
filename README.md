@@ -372,6 +372,7 @@ Requires Discord administrator permission or a role listed in
 | `!fra top10 [daily\|monthly]` | Current income top-10 |
 | `!fra report list` | List every registered report and its periods |
 | `!fra report <name> [period]` | Render any report (`period`: today/yesterday/week/month/prev-month/year/prev-year/all; `daily`/`monthly` alias the income top-10) |
+| `!fra year [2026]` | Admins only: a whole year in one report (donations of every member as a file, joins, kicks, bans, mutes, warnings, credits, courses, missions, buildings, treasury). Finished months are read back from the game once. Outside an admin channel it is sent by DM |
 | `!fra reports [add <report> <period> <cadence> <#channel> \| remove <nr> \| reset]` | Manage the scheduled report posts at runtime (stored override on top of `reports.scheduled`) |
 | `!fra logroutes [keys \| add <#channel> <type…> \| remove <#channel> [type] \| reset]` | Duplicate alliance-log types into extra channels (see below) |
 | `!fra automation` | Board automation switches, dry-run state, recent requests |

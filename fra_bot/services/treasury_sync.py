@@ -20,6 +20,8 @@ Three jobs live here:
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import logging
 
 from ..config import Config
@@ -29,6 +31,7 @@ from ..mc.client import MissionChiefClient
 from ..mc.errors import MissionChiefError, ParseError
 from ..mc.parsers.treasury import (
     parse_expenses_page,
+    parse_income_page,
     parse_income_table,
     parse_total_funds,
 )
@@ -52,6 +55,22 @@ BACKFILL_SKIP_AFTER = 5
 ANCHOR_TAIL_SIZE = 60
 MAX_INCREMENTAL_PAGES = 40
 
+#: How many months back the monthly income lists are followed at most.
+MAX_INCOME_MONTHS_BACK = 36
+
+
+def month_end(month_key: str) -> dt.datetime:
+    """The UTC instant a game month ('2026-07') closes."""
+    year, month = (int(part) for part in month_key.split("-"))
+    if month == 12:
+        return dt.datetime(year + 1, 1, 1, tzinfo=dt.timezone.utc)
+    return dt.datetime(year, month + 1, 1, tzinfo=dt.timezone.utc)
+
+
+def taken_at(row) -> dt.datetime:
+    taken = dt.datetime.fromisoformat(str(row["taken_at"]))
+    return taken if taken.tzinfo else taken.replace(tzinfo=dt.timezone.utc)
+
 
 class TreasurySyncService:
     def __init__(self, cfg: Config, client: MissionChiefClient, db: Database) -> None:
@@ -60,6 +79,7 @@ class TreasurySyncService:
         self._treasury = TreasuryRepo(db)
         self._runs = RunsRepo(db)
         self._state = StateRepo(db)
+        self._months_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # Balance + income top lists
@@ -157,6 +177,95 @@ class TreasurySyncService:
             "Treasury sync: funds=%s, daily rows=%d, monthly rows=%d",
             total_funds, len(daily_entries), len(monthly_entries),
         )
+
+    # ------------------------------------------------------------------
+    # Finished months, read back from the game
+    # ------------------------------------------------------------------
+
+    async def fetch_finished_months(
+        self, year: int, *, now: dt.datetime | None = None
+    ) -> str | None:
+        """Store the closing income list of every finished month of *year*
+        that was not yet read AFTER that month closed.
+
+        Follows the income page's own "<<" links. A list is only stored
+        under the month the page itself names, so an ignored or changed
+        link can never file one month's donations under another. Returns
+        None when nothing is missing any more, else why it stopped.
+        """
+        async with self._months_lock:
+            now = now or dt.datetime.now(dt.timezone.utc)
+            wanted = set()
+            for month in range(1, 13):
+                key = f"{year}-{month:02d}"
+                if month_end(key) > now:
+                    continue
+                rows = await self._treasury.latest_snapshot("monthly", key)
+                if not rows or taken_at(rows[0]) < month_end(key):
+                    wanted.add(key)
+            if not wanted:
+                return None
+            run_id = await self._runs.start("income_history")
+            pages = stored = 0
+            problem: str | None = None
+            path = f"{KASSE_PATH}?type=monthly"
+            shown: str | None = None
+            try:
+                for _ in range(MAX_INCOME_MONTHS_BACK + 1):
+                    page = parse_income_page(await self._client.fetch_page(path))
+                    pages += 1
+                    if page.month_key is None:
+                        problem = (
+                            "the game's income page names no month I can read "
+                            f"({page.label or 'no label'!r})"
+                        )
+                        break
+                    if shown is not None and page.month_key >= shown:
+                        problem = f"the game does not go back further than {shown}"
+                        break
+                    shown = page.month_key
+                    if shown in wanted:
+                        wanted.discard(shown)
+                        if not page.entries:
+                            problem = f"the game's list for {shown} is empty"
+                        else:
+                            stored += await self._store_finished_month(
+                                shown, page.entries
+                            )
+                    if not wanted or shown < min(wanted):
+                        break
+                    href = page.previous_href or ""
+                    if not href.startswith(KASSE_PATH) or "monthly" not in href:
+                        problem = f"the game does not go back further than {shown}"
+                        break
+                    path = href
+            except MissionChiefError as exc:
+                problem = f"the game could not be read ({exc})"
+            if wanted and problem is None:
+                problem = "not every month was found"
+            await self._runs.finish(
+                run_id, status="failed" if problem else "success",
+                pages=pages, rows_parsed=stored, rows_new=stored,
+                message=problem or "",
+            )
+            if problem:
+                log.warning("Income history %d: %s", year, problem)
+            return problem
+
+    async def _store_finished_month(self, key: str, entries: list[dict]) -> int:
+        """Donations only add up during a month, so a list smaller than the
+        one captured before the reset is not the better one."""
+        known = await self._treasury.snapshot_total("monthly", key)
+        total = sum(int(e["amount"]) for e in entries)
+        if known is not None and total < known:
+            log.warning(
+                "Income history: %s shows %d credits, %d already stored; "
+                "keeping the stored list", key, total, known,
+            )
+            return 0
+        if await self._treasury.store_income_snapshot("monthly", key, entries):
+            return len(entries)
+        return 0
 
     # ------------------------------------------------------------------
     # Expenses: initial backfill

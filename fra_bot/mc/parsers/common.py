@@ -179,3 +179,48 @@ def infer_expense_event_ats(
         prev_month = month
         results.append(candidate)
     return results
+
+
+def infer_log_event_ats(
+    raws: list[str], *, first_seen: dt.datetime
+) -> list[str | None]:
+    """Year for yearless alliance-log rows, given in STORAGE order.
+
+    The history walk stores page after page going back in time, but the
+    rows inside a page oldest first, so the month does not simply count
+    down like it does in the expense ledger. Neighbouring rows are always
+    close together though: each row gets the year that puts it nearest the
+    row before it. The first row is anchored on ``first_seen``, the moment
+    it was stored, and never lies after it.
+    """
+    results: list[str | None] = []
+    previous = first_seen.astimezone(MC_TIMEZONE).replace(tzinfo=None)
+    anchored = False
+    for raw in raws:
+        absolute = _parse_absolute(raw)
+        if absolute is not None:
+            results.append(absolute[0])
+            previous = dt.datetime.strptime(raw.strip(), "%B %d, %Y %H:%M")
+            anchored = True
+            continue
+        parts = _parse_yearless_parts(raw)
+        if parts is None:
+            results.append(None)
+            continue
+        options = []
+        for year in (previous.year - 1, previous.year, previous.year + 1):
+            try:
+                options.append(dt.datetime(year, *parts))
+            except ValueError:
+                continue  # 29 Feb
+        if not anchored:
+            options = [
+                o for o in options if o <= previous + dt.timedelta(days=1)
+            ]
+        if not options:
+            results.append(None)
+            continue
+        previous = min(options, key=lambda o: abs(o - previous))
+        anchored = True
+        results.append(_parts_to_utc_iso(previous.year, *parts))
+    return results

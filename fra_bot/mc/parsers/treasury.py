@@ -184,3 +184,60 @@ def parse_last_page_number(html: str) -> int | None:
             if best is None or page > best:
                 best = page
     return best
+
+
+# -- browsing back through the monthly income lists ------------------------
+
+_MONTH_NUMERIC_RE = re.compile(r"\b(20\d{2})-(0[1-9]|1[0-2])(?:-\d{2})?\b")
+_MONTH_NAMES = (
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
+)
+_MONTH_NAME_RE = re.compile(
+    r"\b(" + "|".join(m[:3] for m in _MONTH_NAMES) + r")[a-z]*\.?\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class IncomePage:
+    month_key: str | None        # '2026-07', None when no label was found
+    label: str                   # the navigation text as shown
+    previous_href: str | None    # the "<<" link, one period further back
+    entries: list[dict[str, Any]]
+
+
+def parse_income_page(html: str) -> IncomePage:
+    """One monthly income page: which month it says it shows, the list,
+    and the link to the month before.
+
+    The live DAILY page reads ``<< 2026-07-08 >>`` above the table. The
+    monthly label has not been seen, so the numeric and the written-out
+    form are both accepted; anything else gives ``month_key=None`` and the
+    caller must not file the list under a guessed month.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    panel = soup.find(id="alliance-finances-earnings")
+    if panel is None:
+        return IncomePage(None, "", None, [])
+    previous_href = None
+    for link in panel.find_all("a", href=True):
+        if link.get_text(strip=True) in ("<<", "«"):
+            previous_href = link["href"]
+            break
+    entries = parse_income_table(str(panel))
+    for node in panel.find_all(["table", "h4", "a"]):
+        node.extract()
+    label = panel.get_text(" ", strip=True)
+    month_key = None
+    numeric = _MONTH_NUMERIC_RE.search(label)
+    named = _MONTH_NAME_RE.search(label)
+    if numeric:
+        month_key = f"{numeric.group(1)}-{numeric.group(2)}"
+    elif named:
+        prefix = named.group(1).lower()
+        number = next(
+            i for i, m in enumerate(_MONTH_NAMES, 1) if m.startswith(prefix)
+        )
+        month_key = f"{named.group(2)}-{number:02d}"
+    return IncomePage(month_key, label[:60], previous_href, entries)

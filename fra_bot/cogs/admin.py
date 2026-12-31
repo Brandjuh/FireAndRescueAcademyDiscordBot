@@ -794,6 +794,23 @@ class AdminCog(commands.Cog):
         name = self._REPORT_ALIASES.get(name.lower(), name)
         await reporting.cmd_report(ctx, name, period)
 
+    @fra.command(name="year", aliases=["jaar", "yearstats"])
+    async def year_stats(
+        self, ctx: commands.Context, year: int | None = None
+    ) -> None:
+        """Everything the alliance did in one year: `!fra year [2026]`.
+
+        Donations (total, top 10 and a file with every member), joins,
+        kicks, bans, mutes, warnings, credits, courses, missions, buildings
+        and the treasury. Without a year: the current one. For admins
+        only, so outside an admin channel the answer comes by DM.
+        """
+        reporting = self.bot.get_cog("ReportingCog")
+        if reporting is None:
+            await ctx.send("Reporting cog not loaded.")
+            return
+        await reporting.cmd_year(ctx, year)
+
     @fra.command(name="logroutes", aliases=["logroute"])
     async def log_routes_cmd(
         self, ctx: commands.Context, action: str = "list", *args: str

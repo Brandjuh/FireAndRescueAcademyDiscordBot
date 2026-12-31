@@ -380,6 +380,12 @@ class MembersRepo:
         async with self._db.conn.execute(query, params) as cur:
             return {row["event_type"]: row["n"] for row in await cur.fetchall()}
 
+    async def first_snapshot_at(self) -> str | None:
+        async with self._db.conn.execute(
+            "SELECT MIN(taken_at) AS t FROM member_snapshots"
+        ) as cur:
+            return (await cur.fetchone())["t"]
+
     async def credit_deltas(self, since_iso: str, until_iso: str) -> list[dict]:
         """Earned-credit gains per member between two instants.
 
@@ -783,6 +789,21 @@ class LogsRepo:
         async with self._db.conn.execute(query, params) as cur:
             return {row["action_key"]: row["n"] for row in await cur.fetchall()}
 
+    async def undated_rows(self) -> list[tuple[str, str, str]]:
+        """(raw_timestamp, action_key, scraped_at) of rows without a
+        date, in storage order: history whose year was not shown."""
+        async with self._db.conn.execute(
+            "SELECT raw_timestamp, action_key, scraped_at FROM alliance_logs "
+            "WHERE event_at IS NULL ORDER BY id ASC"
+        ) as cur:
+            return [tuple(row) for row in await cur.fetchall()]
+
+    async def oldest_event_at(self) -> str | None:
+        async with self._db.conn.execute(
+            "SELECT MIN(event_at) AS t FROM alliance_logs"
+        ) as cur:
+            return (await cur.fetchone())["t"]
+
     async def executor_counts(
         self, start_iso: str | None, end_iso: str, actions: tuple[str, ...],
         *, limit: int = 5,
@@ -842,6 +863,16 @@ class TreasuryRepo:
             "SELECT * FROM treasury_balance WHERE scraped_at <= ? "
             "AND scraped_at >= ? ORDER BY scraped_at DESC LIMIT 1",
             (cutoff_iso, not_before_iso or ""),
+        ) as cur:
+            return await cur.fetchone()
+
+    async def first_balance_between(
+        self, start_iso: str, end_iso: str
+    ) -> aiosqlite.Row | None:
+        async with self._db.conn.execute(
+            "SELECT * FROM treasury_balance WHERE scraped_at >= ? "
+            "AND scraped_at < ? ORDER BY scraped_at ASC LIMIT 1",
+            (start_iso, end_iso),
         ) as cur:
             return await cur.fetchone()
 
