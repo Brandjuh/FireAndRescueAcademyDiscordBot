@@ -614,6 +614,10 @@ commands; those are unchanged. Everything opens privately.
   game account.
 * **Warn** records any warning type. Verbal warnings given here are on
   file but never count towards removal.
+* **One incident, one offense**: when a mute follows a warning (or the
+  other way round) within 24 hours, a button says whether they are about
+  the same incident. It starts on *yes* when the Code of Conduct rule is
+  the same. Together they then count once.
 * **Mute / Kick / Ban** always ask for confirmation. A kick or ban really
   removes the member and is only recorded when the game accepted it; the
   member list then has to confirm it, otherwise the sanction is revoked

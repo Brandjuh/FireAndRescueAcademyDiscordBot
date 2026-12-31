@@ -102,6 +102,7 @@ class SanctionService:
         discord_user_id: int | None, admin_discord_id: int, admin_name: str,
         sanction_type: str, reason: str, reason_category: str | None = None,
         notes: str | None = None, source: str = "manual",
+        same_incident_as: int | None = None,
     ) -> dict:
         """Record a sanction; for mutes also set the real in-game chat
         ban. Returns ``{"sanction_id", "expires_at", "mute_note",
@@ -114,7 +115,7 @@ class SanctionService:
             admin_discord_id=admin_discord_id, admin_name=admin_name,
             sanction_type=sanction_type, reason=reason, notes=notes,
             reason_category=reason_category, source=source,
-            expires_at=expires_at,
+            expires_at=expires_at, same_incident_as=same_incident_as,
         )
         mute_note = None
         if sanction_type.startswith("Mute"):

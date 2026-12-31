@@ -479,3 +479,62 @@ async def test_unlink_is_admin_only_confirmed_and_drops_the_role(db):
     assert taken == [role] and "Unlinked" in done.shown["content"]
     assert label not in [
         getattr(c, "label", "") for c in done.shown["view"].children]
+
+
+# -- one incident, one offense ----------------------------------------------
+
+async def test_warning_plus_mute_for_one_incident_counts_once(db, monkeypatch):
+    desk = _desk(db, Game(monkeypatch))
+    person = await _one(desk, "42")
+    warning = await desk.warn(person, OFFICIAL, "x", rule_code="1.6", **WHO)
+    found = await desk.incident_candidate(person, "mute")
+    assert found["id"] == warning.sanction_id
+    assert await desk.incident_candidate(person, "warn") is None
+    await desk.mute(person, "Mute 1d", "x", rule_code="1.6",
+                    same_incident_as=warning.sanction_id, **WHO)
+    assert (await desk.standing(person)).counting == 1
+    # The panel and the auto escalation read the same register.
+    assert await desk.repo.offense_count(mc_user_id=42) == 1
+    assert len(await desk.repo.all_countable()) == 1
+    # That pair is complete: a next mute is a new offense.
+    assert await desk.incident_candidate(person, "mute") is None
+    await desk.mute(person, "Mute 1d", "x", **WHO)
+    assert (await desk.standing(person)).counting == 2
+    # Warning withdrawn: its mute stands on its own again.
+    await desk.repo.revoke(warning.sanction_id, revoked_by="Boss")
+    assert (await desk.standing(person)).counting == 2
+
+
+async def test_old_warnings_are_not_the_same_incident(db):
+    desk = _desk(db)
+    person = await _one(desk, "42")
+    await desk.warn(person, OFFICIAL, "x", **WHO)
+    old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)
+    await db.execute("UPDATE sanctions SET created_at = ?",
+                     (old.isoformat(timespec="seconds"),))
+    assert await desk.incident_candidate(person, "mute") is None
+
+
+async def test_same_incident_button_defaults_on_the_rule(db, monkeypatch):
+    desk = _desk(db, Game(monkeypatch))
+    bot = _bot(db, desk)
+    cog = ui.MemberDeskCog(bot)
+    person = await _one(desk, "42")
+    first = await desk.warn(person, OFFICIAL, "x", rule_code="1.6", **WHO)
+    no, yes = (f"Same incident as #{first.sanction_id}: {w}"
+               for w in ("no", "yes"))
+
+    inter = _inter(bot)
+    await cog.compose(inter, person, ui.ActionDraft("mute", "Mute 1h", "1.4", "r"))
+    flipped = await _press(inter.shown["view"], no, bot)
+    assert any(c.label == yes for c in flipped.shown["view"].children
+               if hasattr(c, "label"))
+
+    inter = _inter(bot)
+    await cog.compose(inter, person, ui.ActionDraft("mute", "Mute 1h", "1.6", "r"))
+    assert "one offense" in inter.shown["embed"].description
+    asked = await _press(inter.shown["view"], "Continue", bot)
+    assert f"#{first.sanction_id}" in asked.shown["embed"].description
+    await _press(asked.shown["view"], "Yes, mute FireFred", bot)
+    assert (await desk.standing(person)).counting == 1
+    assert (await desk.repo.recent())[0]["same_incident_as"] == first.sanction_id
