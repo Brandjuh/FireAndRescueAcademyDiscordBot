@@ -1,6 +1,7 @@
 """Automatic answer to "how do I start a training?" (game chat + Discord)."""
 
 import datetime as dt
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,23 @@ from fra_bot.services.training_help import TrainingHelpService
 from fra_bot.services.training_questions import asks_for_training, mentions_training
 
 REQUEST_CHANNEL = 1421627971831070730
+
+DATA = Path(__file__).parent / "chat_samples"
+
+
+def _lines(name):
+    return (DATA / name).read_text(encoding="utf-8").splitlines()
+
+
+# Real alliance chat (90 days, December 2026), names removed.
+@pytest.mark.parametrize("text", _lines("training_chat_asked.txt"))
+def test_real_training_questions_are_recognized(text):
+    assert asks_for_training(text)
+
+
+@pytest.mark.parametrize("text", _lines("training_chat_other.txt"))
+def test_real_explanations_and_other_talk_are_left_alone(text):
+    assert not asks_for_training(text)
 
 
 @pytest.mark.parametrize("text", [
@@ -85,6 +103,11 @@ REQUEST_CHANNEL = 1421627971831070730
     "I need my guys to get swat trained",
     "how do I add personnel to the class",
     "im new how do i get training done",
+    "Where do I go to start a class",
+    "could someone tell me how to open a training",
+    "how can you request a training",
+    "How do I get people into the hazmat course",
+    "Do you guys do trainings",
 ])
 def test_training_requests_are_recognized(text):
     assert asks_for_training(text)
@@ -130,6 +153,12 @@ def test_training_requests_are_recognized(text):
     "no training needed",
     "i want more credits before the class ends",
     "any swat available?",
+    "You can start a training via the board",
+    "just go to the board and request your training there",
+    "if you want a training use the request topic",
+    "How is your training going?",
+    "nobody opened my class",
+    "we need trained people on scene",
     "can i get an fbi unit",
     "!fra classes how do I start a training",
     "https://example.com/how-to-start-a-training",

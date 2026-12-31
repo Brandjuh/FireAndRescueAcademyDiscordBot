@@ -131,6 +131,11 @@ egress, not a bug. The live deployment self-updates from `main` via
 - **missionchief.com is unreachable from the container** — anything
   about live pages is an estimate; label it as such or ask the owner.
 
+- **Chat-triggered answers need real chat, not invented sentences** — in
+  the 90-day scan a third of what the training detector matched was members
+  EXPLAINING trainings. Tune against `tests/chat_samples/training_chat_*.txt`; get
+  fresh lines with `!traininghelp scan`, strip names before committing.
+
 ## Troubleshooting
 
 - `No module named fra_bot` running the driver from elsewhere → the
