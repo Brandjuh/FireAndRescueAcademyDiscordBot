@@ -48,6 +48,17 @@ class ActionDraft:
     rule_code: str | None = None
     reason: str | None = None
     notes: str | None = None
+    #: Earlier warning/mute this may belong with, and whether it does.
+    #: Until somebody chooses: yes when it is about the same rule.
+    incident: int | None = None
+    same_incident: bool = False
+    incident_chosen: bool = False
+
+    @property
+    def same_as(self) -> int | None:
+        if self.sanction_type == VERBAL_WARNING or not self.same_incident:
+            return None
+        return self.incident
 
     @property
     def ready(self) -> bool:
@@ -296,6 +307,13 @@ class ComposeView(_DeskView):
         self.go.label = (
             "Record warning" if draft.action == "warn" else "Continue"
         )
+        if draft.incident is None or draft.sanction_type == VERBAL_WARNING:
+            self.remove_item(self.incident)
+        else:
+            self.incident.label = (
+                f"Same incident as #{draft.incident}: "
+                f"{'yes' if draft.same_incident else 'no'}"
+            )
         self.go.disabled = not draft.ready
 
     def _add_select(self, placeholder, options, handler) -> None:
@@ -334,6 +352,12 @@ class ComposeView(_DeskView):
         await interaction.response.send_modal(
             ReasonModal(save, draft.reason, draft.notes)
         )
+
+    @discord.ui.button(label="Same incident", emoji="🔁", row=3)
+    async def incident(self, interaction, button) -> None:
+        self.draft.same_incident = not self.draft.same_incident
+        self.draft.incident_chosen = True
+        await self.cog.compose(interaction, self.person, self.draft)
 
     @discord.ui.button(label="Continue", style=discord.ButtonStyle.primary, row=2)
     async def go(self, interaction, button) -> None:
@@ -574,6 +598,15 @@ class MemberDeskCog(commands.Cog):
 
     async def compose(self, interaction, person: Person, draft: ActionDraft) -> None:
         standing = await self.desk.standing(person)
+        earlier = await self.desk.incident_candidate(person, draft.action)
+        earlier_id = earlier["id"] if earlier is not None else None
+        if earlier_id != draft.incident:
+            draft.incident, draft.incident_chosen = earlier_id, False
+        if not draft.incident_chosen:
+            draft.same_incident = bool(
+                earlier is not None and draft.rule_code
+                and earlier["reason_category"] == draft.rule_code
+            )
         lines = [
             f"**Type:** {draft.sanction_type or '—'}",
             f"**Reason:** {draft.reason or '—'}",
@@ -587,6 +620,8 @@ class MemberDeskCog(commands.Cog):
             lines.append(
                 "\nVerbal warnings go on file and do not count."
                 if draft.sanction_type == VERBAL_WARNING else
+                f"\nCounts as one offense together with #{draft.same_as}."
+                if draft.same_as is not None else
                 f"\nThis would be: "
                 f"{ladder_advice(standing.counting + 1, self._threshold)}"
             )
@@ -634,6 +669,8 @@ class MemberDeskCog(commands.Cog):
             description=(
                 f"**Reason:** {draft.reason}\n"
                 + (f"**Notes:** {draft.notes}\n" if draft.notes else "")
+                + (f"**Same incident as:** #{draft.same_as}\n"
+                   if draft.same_as is not None else "")
                 + f"\n{self._consequence(person, draft)}"
             )[:4096],
             colour=discord.Colour.red(),
@@ -649,11 +686,15 @@ class MemberDeskCog(commands.Cog):
             "warn": self.desk.warn, "mute": self.desk.mute,
         }.get(draft.action, self.desk.remove)
         admin = interaction.user
+        extra = (
+            {"same_incident_as": draft.same_as}
+            if draft.action in ("warn", "mute") else {}
+        )
         try:
             outcome: Outcome = await action(
                 person, draft.sanction_type, draft.reason,
                 rule_code=draft.rule_code, notes=draft.notes,
-                admin_id=admin.id, admin_name=admin.display_name,
+                admin_id=admin.id, admin_name=admin.display_name, **extra,
             )
         except Exception:  # noqa: BLE001 — never leave "Working on it…" up
             log.exception("dossier %s on %s failed", draft.action, person.name)

@@ -2689,9 +2689,10 @@ class SanctionsRepo:
         sanction_type: str, reason: str, notes: str | None = None,
         status: str = "active", reason_category: str | None = None,
         source: str = "manual", expires_at: str | None = None,
-        created_at: str | None = None,
+        created_at: str | None = None, same_incident_as: int | None = None,
     ) -> int:
-        """``created_at`` backdates a record to when it really happened.
+        """``same_incident_as``: an earlier record about the same incident
+        (see ``_one_per_incident``). ``created_at`` backdates a record to when it really happened.
         ``status='unverified'`` marks a game-log import awaiting a human
         Confirm/Dismiss (the reference bot's review flow)."""
         sanction_id = await self._db.execute_returning_id(
@@ -2699,12 +2700,13 @@ class SanctionsRepo:
             INSERT INTO sanctions
                 (mc_user_id, mc_username, discord_user_id, admin_discord_id,
                  admin_name, sanction_type, reason, notes, status, created_at,
-                 reason_category, source, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 reason_category, source, expires_at, same_incident_as)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (mc_user_id, mc_username, discord_user_id, admin_discord_id,
              admin_name, sanction_type, reason, notes, status,
-             created_at or utcnow_iso(), reason_category, source, expires_at),
+             created_at or utcnow_iso(), reason_category, source, expires_at,
+             same_incident_as),
         )
         await self.add_history(
             sanction_id, action="created", actor=admin_name,
@@ -2896,7 +2898,16 @@ class SanctionsRepo:
             mc_user_id=mc_user_id, discord_user_id=discord_user_id,
             name=name, limit=500,
         )
-        return [r for r in rows if self._is_countable(r)]
+        return self._one_per_incident(
+            [r for r in rows if self._is_countable(r)]
+        )
+
+    @staticmethod
+    def _one_per_incident(rows: list) -> list:
+        """A record about the same incident as another COUNTING record adds
+        no offense. Revoke that other one and this one counts again."""
+        counting = {r["id"] for r in rows}
+        return [r for r in rows if r["same_incident_as"] not in counting]
 
     @staticmethod
     def _is_countable(row) -> bool:
@@ -2921,7 +2932,7 @@ class SanctionsRepo:
             f"SELECT * FROM sanctions WHERE {self._COUNTABLE_WHERE} "
             "ORDER BY id ASC"
         ) as cur:
-            return list(await cur.fetchall())
+            return self._one_per_incident(list(await cur.fetchall()))
 
     async def recent_own_mute(
         self, *, mc_user_id: int | None, name: str | None, since_iso: str,

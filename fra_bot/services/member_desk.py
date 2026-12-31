@@ -26,7 +26,11 @@ from ..db.database import Database, utcnow_iso
 from ..db.repos import LinksRepo, MembersRepo, SanctionsRepo, StateRepo
 from ..mc.kick import kick_alliance_member
 from .dossier import Dossier, DossierService
-from .sanction_rules import VERBAL_WARNING, effective_status
+from .sanction_rules import (
+    VERBAL_WARNING,
+    effective_status,
+    is_countable_offense,
+)
 from .tax_warnings import KICK_VERIFY_MARGIN_HOURS, KICK_VERIFY_MIN_HOURS
 
 log = logging.getLogger(__name__)
@@ -35,6 +39,8 @@ SOURCE = "dossier"
 #: Discord select menus hold 25 options.
 MAX_MATCHES = 25
 _VERIFY_KEY = "dossier_kick_verify:"
+#: A warning and a mute this close together may be about one incident.
+INCIDENT_HOURS = 24.0
 #: SanctionService's note when the game accepted the chat ban / refused it.
 _MUTE_SET = "in-game chat ban set"
 _MUTE_FAILED = "FAILED"
@@ -209,7 +215,8 @@ class MemberDeskService:
 
     async def standing(self, person: Person) -> Standing:
         rows = await self.records(person, limit=500)
-        out = Standing(total=len(rows))
+        out = Standing(
+            total=len(rows), counting=len(await self._counting(person)))
         for row in rows:
             status = effective_status(row)
             if (
@@ -223,8 +230,6 @@ class MemberDeskService:
                 )
             if row["sanction_type"] == VERBAL_WARNING:
                 out.verbal += status == "active"
-            elif self.repo._is_countable(row):
-                out.counting += 1
             elif (
                 row["source"] == "tax" and status == "active"
                 and str(row["sanction_type"]).startswith("Warning")
@@ -237,6 +242,37 @@ class MemberDeskService:
                 f"({latest['created_at'][:10]}, {effective_status(latest)})"
             )
         return out
+
+    async def _counting(self, person: Person) -> list:
+        """The offenses that count, newest first. Verbal warnings from the
+        existing commands still count over there, never here."""
+        rows = [
+            r for r in await self.records(person, limit=500)
+            if is_countable_offense(r) and r["sanction_type"] != VERBAL_WARNING
+        ]
+        return self.repo._one_per_incident(rows)
+
+    async def incident_candidate(self, person: Person, action: str):
+        """The recent record a new warning/mute may belong with: a mute
+        for a warning and the other way round, not yet paired up."""
+        other = {"warn": "Mute", "mute": "Warning"}.get(action)
+        if other is None:
+            return None
+        now = dt.datetime.now(dt.timezone.utc)
+        rows = await self._counting(person)
+        paired = {
+            r["same_incident_as"] for r in await self.records(person, 500)
+            if is_countable_offense(r)
+        }
+        for row in rows:
+            age = _hours_since(row["created_at"], now)
+            if (
+                str(row["sanction_type"]).startswith(other)
+                and row["id"] not in paired
+                and age is not None and age <= INCIDENT_HOURS
+            ):
+                return row
+        return None
 
     # -- acting ------------------------------------------------------------
 
@@ -264,14 +300,14 @@ class MemberDeskService:
     async def _record(
         self, person: Person, sanction_type: str, reason: str, *,
         rule_code: str | None, notes: str | None, admin_id: int,
-        admin_name: str,
+        admin_name: str, same_incident_as: int | None = None,
     ) -> dict:
         return await self.sanctions.issue(
             mc_user_id=person.mc_user_id, mc_username=person.name,
             discord_user_id=person.discord_id, admin_discord_id=admin_id,
             admin_name=admin_name, sanction_type=sanction_type,
             reason=reason, reason_category=rule_code, notes=notes,
-            source=SOURCE,
+            source=SOURCE, same_incident_as=same_incident_as,
         )
 
     async def _notify(
@@ -291,13 +327,14 @@ class MemberDeskService:
     async def warn(
         self, person: Person, sanction_type: str, reason: str, *,
         rule_code: str | None = None, notes: str | None = None,
-        admin_id: int, admin_name: str,
+        admin_id: int, admin_name: str, same_incident_as: int | None = None,
     ) -> Outcome:
         if not sanction_type.startswith("Warning"):
             return Outcome(False, "⚠️ That is not a warning type.")
         result = await self._record(
             person, sanction_type, reason, rule_code=rule_code, notes=notes,
             admin_id=admin_id, admin_name=admin_name,
+            same_incident_as=same_incident_as,
         )
         await self._notify(person, sanction_type, reason)
         return Outcome(
@@ -308,7 +345,7 @@ class MemberDeskService:
     async def mute(
         self, person: Person, sanction_type: str, reason: str, *,
         rule_code: str | None = None, notes: str | None = None,
-        admin_id: int, admin_name: str,
+        admin_id: int, admin_name: str, same_incident_as: int | None = None,
     ) -> Outcome:
         if not sanction_type.startswith("Mute"):
             return Outcome(False, "⚠️ That is not a mute type.")
@@ -324,6 +361,7 @@ class MemberDeskService:
         result = await self._record(
             person, sanction_type, reason, rule_code=rule_code, notes=notes,
             admin_id=admin_id, admin_name=admin_name,
+            same_incident_as=same_incident_as,
         )
         sanction_id, note = result["sanction_id"], result["mute_note"] or ""
         if _MUTE_FAILED in note:
