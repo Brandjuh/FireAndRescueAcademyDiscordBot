@@ -92,6 +92,7 @@ class ChatBridgeCog(commands.Cog):
         channel = self._channel()
         fresh = [m for m in messages if m.chat_id > last_seen]
         posted = skipped = 0
+        from_members: list[ChatMessage] = []
         missions = None  # chat id -> shared mission; fetched once, lazily
         for message in fresh:
             if await self.chat.is_own_account(message.username):
@@ -122,8 +123,13 @@ class ChatBridgeCog(commands.Cog):
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
                 posted += 1
+                from_members.append(message)
             last_seen = max(last_seen, message.chat_id)
             await self.chat.set_last_seen(last_seen)
+        # After mirroring: the answer may wait for the game-chat spacing.
+        helper = getattr(self.bot, "training_help", None)
+        if helper is not None and from_members:
+            await helper.answer_game(from_members)
         return {"seen": len(fresh), "posted": posted, "skipped_echoes": skipped}
 
     async def _chat_missions(self) -> dict:

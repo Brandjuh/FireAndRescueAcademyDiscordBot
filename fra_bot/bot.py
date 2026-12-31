@@ -103,6 +103,11 @@ class FRABot(commands.Bot):
         from .services.welcome import WelcomeService
 
         self.welcome = WelcomeService(cfg, self.db, self.chat_sync)
+        # Answers "how do I start a training?" (game chat + Discord; both off
+        # by default).
+        from .services.training_help import TrainingHelpService
+
+        self.training_help = TrainingHelpService(cfg, self.chat_sync)
         self.logs_sync = LogsSyncService(cfg, self.mc, self.db)
         self.treasury_sync = TreasurySyncService(cfg, self.mc, self.db)
 
@@ -269,6 +274,7 @@ class FRABot(commands.Bot):
         from .cogs.automation import AutomationCog
         from .cogs.chat_bridge import ChatBridgeCog
         from .cogs.sanctions import SanctionsCog
+        from .cogs.training_help import TrainingHelpCog
         from .cogs.faq import FaqCog
         from .cogs.game_sync import GameSyncCog
         from .cogs.profile import ProfileCog
@@ -300,6 +306,7 @@ class FRABot(commands.Bot):
         await self.add_cog(ClassesPanelCog(self))
         await self.add_cog(AcademyCog(self))
         await self.add_cog(ChatBridgeCog(self))
+        await self.add_cog(TrainingHelpCog(self))
         await self.add_cog(SanctionsCog(self))
         await self.add_cog(TimelineCog(self))
         await self.add_cog(FaqCog(self))
