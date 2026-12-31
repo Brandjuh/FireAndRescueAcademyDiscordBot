@@ -184,19 +184,12 @@ async def test_empty_year_never_reads_as_zeroes(db):
     assert "Not in this total" in texts["💰 Donations"]
 
 
-class _Target:
-    def __init__(self, id=0):
-        self.id, self.sent = id, []
+class _Ctx:
+    def __init__(self):
+        self.sent = []
 
     async def send(self, content=None, **kw):
         self.sent.append((content, kw))
-
-
-class _Ctx(_Target):
-    def __init__(self, channel_id):
-        super().__init__()
-        self.channel, self.author = _Target(channel_id), _Target()
-        self.guild = object()
 
     def typing(self):
         class _T:
@@ -205,22 +198,22 @@ class _Ctx(_Target):
         return _T()
 
 
-@pytest.mark.parametrize("channel, private", [(10, False), (99, True)])
-async def test_only_admin_channels_get_the_report(db, channel, private):
+async def test_report_is_posted_where_it_was_asked(db):
     await snapshot(db, "2026-10", [(1, "Ann", 300)], "2026-10-31T23:55:00+00:00")
 
     async def fetch(year):
         return None
 
     cog = SimpleNamespace(bot=SimpleNamespace(
-        db=db, treasury_sync=SimpleNamespace(fetch_finished_months=fetch),
-        cfg=SimpleNamespace(discord=SimpleNamespace(channels=SimpleNamespace(
-            admin_log=10, admin_reports=0, admin_actions=11))),
-    ))
-    ctx = _Ctx(channel)
+        db=db, treasury_sync=SimpleNamespace(fetch_finished_months=fetch)))
+    ctx = _Ctx()
     await ReportingCog.cmd_year(cog, ctx, 2026)
-    used, other = ((ctx.author, ctx.channel) if private
-                   else (ctx.channel, ctx.author))
-    assert len(used.sent) == 1 and not other.sent
-    assert isinstance(used.sent[0][1]["embed"], discord.Embed)
-    assert used.sent[0][1]["files"][0].filename == "donations-2026.csv"
+    assert len(ctx.sent) == 1
+    assert isinstance(ctx.sent[0][1]["embed"], discord.Embed)
+    assert ctx.sent[0][1]["files"][0].filename == "donations-2026.csv"
+
+
+def test_only_admins_can_run_it():
+    from fra_bot.cogs.admin import PUBLIC_FRA_COMMANDS
+
+    assert "fra year" not in PUBLIC_FRA_COMMANDS

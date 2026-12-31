@@ -802,8 +802,8 @@ class AdminCog(commands.Cog):
 
         Donations (total, top 10 and a file with every member), joins,
         kicks, bans, mutes, warnings, credits, courses, missions, buildings
-        and the treasury. Without a year: the current one. For admins
-        only, so outside an admin channel the answer comes by DM.
+        and the treasury. Without a year: the current one. Only admins
+        can run it; the answer is posted in the channel it is typed in.
         """
         reporting = self.bot.get_cog("ReportingCog")
         if reporting is None:
