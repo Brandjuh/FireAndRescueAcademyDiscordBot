@@ -20,7 +20,8 @@ from ..config import Config
 from ..mc.errors import MissionChiefError
 from ..mc.parsers.chat import ChatMessage
 from .chat_sync import ChatSyncService
-from .training_questions import asks_for_training
+from .training_questions import CourseNames, asks_for_training, mentions_training
+from .trainings import merged_course_catalog, merged_course_codes
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,8 @@ COOLDOWN_SECONDS = 60 * 60
 MAX_GAME_AGE_SECONDS = 30 * 60
 #: Askers named in one in-game reply (one public post answers them all).
 MAX_NAMES = 5
+#: How often the course names learned from the academies are re-read.
+COURSES_REFRESH_SECONDS = 60 * 60
 
 
 def _fill(template: str, **values: str) -> str:
@@ -44,10 +47,47 @@ class TrainingHelpService:
         self.cfg = cfg
         self.chat = chat
         self._answered: dict[str, float] = {}
+        self._courses = CourseNames()
+        self._live: frozenset[str] = frozenset()
+        self._courses_at: float | None = None
 
     @property
     def settings(self):
         return self.cfg.automation.training_help
+
+    # -- detector ----------------------------------------------------------
+
+    async def course_names(self) -> CourseNames:
+        """The built-in course names plus those the academies walk found, so
+        a course the game adds is recognized without a bot update."""
+        now = time.monotonic()
+        if (
+            self._courses_at is None
+            or now - self._courses_at >= COURSES_REFRESH_SECONDS
+        ):
+            self._courses_at = now
+            try:
+                catalog = await merged_course_catalog(self.chat.state)
+                codes = await merged_course_codes(self.chat.state)
+            except Exception:  # noqa: BLE001 - the built-in names still work
+                log.exception("training help: live course names unavailable")
+            else:
+                live = frozenset(
+                    [n for courses in catalog.values() for n in courses]
+                    + list(codes)
+                )
+                if live != self._live:
+                    self._live = live
+                    self._courses = CourseNames(live)
+        return self._courses
+
+    async def asks(self, text: str, *, mission_call: bool = False) -> bool:
+        return asks_for_training(
+            text, mission_call=mission_call, courses=await self.course_names()
+        )
+
+    async def mentions(self, text: str) -> bool:
+        return mentions_training(text, courses=await self.course_names())
 
     # -- cooldown ----------------------------------------------------------
 
@@ -116,7 +156,7 @@ class TrainingHelpService:
         for message in messages:
             if len(names) >= MAX_NAMES:
                 break
-            if self._stale(message.timestamp) or not asks_for_training(
+            if self._stale(message.timestamp) or not await self.asks(
                 message.message,
                 mission_call=message.chat_id in from_mission,
             ):

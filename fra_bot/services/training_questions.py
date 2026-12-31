@@ -19,6 +19,7 @@ them), add it to ``tests/test_training_help.py`` and adjust here.
 
 from __future__ import annotations
 
+import difflib
 import re
 
 from ..mc.trainings_catalog import COURSE_ALIASES, DISCIPLINES, TRAINING_CODES
@@ -26,18 +27,106 @@ from ..mc.trainings_catalog import COURSE_ALIASES, DISCIPLINES, TRAINING_CODES
 #: Longer messages are announcements or guides, not a question.
 MAX_QUESTION_LENGTH = 400
 
-#: How members shorten course names, on top of the catalog and its codes.
-_SHORT_NAMES = (
-    "k9", "haz mat", "sheriff", "sherrif", "warden", "game warden", "drone",
-    "csi", "fbi", "bomb tech", "lifeguard", "life guard", "detective",
-    "hotshot", "hot shot", "smoke jumper", "smokejumper", "riot", "wildland",
-    "motorcycle", "sharp shooter", "sharpshooter", "swift water", "swiftwater",
-    "mountain rescue", "mountain dog", "coastal air", "als", "arson",
-    "tactical medic", "tac medic", "tactical rescue", "technical rescue",
-    "traffic control", "police aviation", "heavy machinery", "hooklift",
-    "usar", "tech rescue", "trench rescue",
-    "truck license", "truck drivers", "airborne", "lead pilot", "supervisor",
-)
+#: How members write the courses, on top of the catalog names, their
+#: aliases and board codes. Plurals, missing spaces and typos of longer
+#: words are handled by :class:`CourseNames`.
+COURSE_NICKNAMES: dict[str, tuple[str, ...]] = {
+    # Fire
+    "ALS Medical Training for Fire Apparatus": (
+        "als", "als medical", "als medic", "advanced life support"),
+    "ARFF-Training": (
+        "arff", "airport firefighting", "airport firefighter", "airport fire",
+        "airport rescue", "aircraft rescue", "aircraft firefighting"),
+    "Airborne firefighting": (
+        "airborne", "airborne firefighter", "aerial firefighting",
+        "fire aviation"),
+    "Critical Care": ("crit care", "critical care transport", "cct"),
+    "EMS Mobile Command": (
+        "ems command", "ems mobile command center", "ems mcv", "ems mcc"),
+    "HazMat": ("haz mat", "hazardous material", "hazard material"),
+    "Heavy Machinery Operating": (
+        "heavy machinery", "heavy machine", "heavy machinery operator",
+        "heavy machine operator", "heavy equipment",
+        "heavy equipment operator", "heavy equipment operating"),
+    "Hooklift Truck Driving": (
+        "hooklift", "hook lift", "hooklift truck", "hook truck",
+        "hooklift driver", "hooklift truck driver", "hooklift driving"),
+    "Hotshot Crew Training": ("hotshot", "hot shot", "hot shot crew"),
+    "Law Enforcement for Arson Investigation": (
+        "arson", "arson investigation", "arson investigator",
+        "fire investigation", "fire investigator"),
+    "Lifeguard Supervisor": ("life guard supervisor",),
+    "Lifeguard Training": ("lifeguard", "life guard", "lifeguarding"),
+    "Mobile command": (
+        "mobile command center", "mobile command vehicle", "mobile commander",
+        "fire mobile command", "mcv", "mcc", "fire mcv"),
+    "Ocean Navigation": ("ocean nav", "sea navigation", "boat navigation"),
+    "Search and Rescue Training": (
+        "search and rescue", "search rescue", "search n rescue", "usar",
+        "urban search and rescue"),
+    "Smoke Jumper Training": ("smoke jumper", "smoke jumping"),
+    "Swift water rescue": ("swift water", "water rescue"),
+    "Tactical Medic Training": (
+        "tactical medic", "tac medic", "tactical medical", "swat medic",
+        "tactical paramedic", "tems"),
+    "Technical Rescue Training": (
+        "technical rescue", "tech rescue", "trench rescue"),
+    "Traffic Control Training": ("traffic control", "traffic controller"),
+    "Truck Driver's License": (
+        "truck driver", "truck driving", "truck license", "truck driver license",
+        "truck drivers license", "truck driving license", "trucker license",
+        "semi", "semi driver", "semi truck", "semi truck driver", "cdl", "tdl"),
+    "Wildland Lead Pilot Training": (
+        "lead pilot", "wildland pilot", "wildland lead pilot", "wildfire pilot"),
+    "Wildland Mobile Command Center Training": (
+        "wildland", "wildland mobile command", "wildland command",
+        "wildland mobile command center", "wildland mcc", "wildland mcv"),
+    # Police
+    "Crime Scene Investigation Training": (
+        "crime scene", "crime scene investigation", "crime scene investigator",
+        "crime investigation", "forensic"),
+    "Detective Training": ("detective", "police detective"),
+    "Drone Operator": ("drone", "drone pilot", "police drone"),
+    "Environmental Game Warden": (
+        "warden", "game warden", "environmental warden", "environmental police"),
+    "FBI Bomb Technician": (
+        "bomb tech", "bomb technician", "fbi bomb", "fbi bomb tech",
+        "bomb squad", "bomb disposal", "eod"),
+    "FBI Mobile Center Commander": (
+        "fbi", "fbi mobile", "fbi mobile center", "fbi mobile command",
+        "fbi mobile command center", "fbi command", "fbi commander",
+        "fbi mcc", "fbi mcv"),
+    "K-9": ("k9", "k 9", "k9 unit", "k9 handler", "k9 officer", "canine",
+            "police dog", "dog handler"),
+    "Police Aviation": ("aviation", "police pilot", "police air"),
+    "Police Motorcycle": (
+        "motorcycle", "motor cycle", "police motor cycle", "motorbike",
+        "police bike", "police moto"),
+    "Police Operations Management": (
+        "police operations", "operations management", "police ops",
+        "police operation management", "ops management"),
+    "Police Supervisor / Sheriff": (
+        "supervisor", "police supervisor", "sheriff", "police sheriff"),
+    "Riot Police Training": ("riot", "riot police", "riot control"),
+    "SWAT": ("swat team",),
+    "Sharpshooter Training": ("sharpshooter", "sharp shooter", "sniper"),
+    "Tactical Rescue Training": ("tactical rescue", "tac rescue"),
+    # EMS
+    "Hazmat Medic Training": ("hazmat medic", "haz medic", "hazmat medical"),
+    "Mountain Dog Training": (
+        "mountain dog", "mountain rescue dog", "avalanche dog", "rescue dog",
+        "search dog"),
+    "Mountain Rescue Certificate": ("mountain rescue",),
+    # Water rescue
+    "Coastal Air Rescue Operations": (
+        "coastal air rescue", "coastal air", "coastal rescue", "coast guard"),
+    "TACLET": ("tac let",),
+}
+
+#: Every recognized course name is rewritten to this one before the
+#: patterns below run, so they never trip over words INSIDE a name
+#: ("Truck Driver's License" is not a call for a truck).
+_ANY_COURSE = "swat"
 
 
 def _clean(text: str) -> str:
@@ -54,19 +143,73 @@ def _words(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 
-def _course_pattern() -> str:
-    names = {_words(name.lower()) for name in _SHORT_NAMES}
-    for courses in DISCIPLINES.values():
-        names.update(_words(name.lower()) for name in courses)
-    for aliases in COURSE_ALIASES.values():
-        names.update(_words(alias.lower()) for alias in aliases)
-    names.update(code.lower() for _, _, code in TRAINING_CODES)
-    names |= {re.sub(r" (training|course|certificate)$", "", n) for n in names}
-    ordered = sorted((n for n in names if n), key=len, reverse=True)
-    return r"\b(?:" + "|".join(map(re.escape, ordered)) + r")\b"
+_SUFFIX = re.compile(r" (?:training|course|certificate|certification)$")
+#: Too general to be read as the course word a member mistyped.
+_NOT_A_TYPO = frozenset({
+    "training", "course", "center", "centre", "command", "control", "medical",
+    "operating", "operation", "operations", "mobile", "police", "driver",
+    "driving", "enforcement", "management", "investigation", "crime",
+})
 
 
-_COURSE = re.compile(_course_pattern())
+class CourseNames:
+    """Finds course names in a message. *live* holds names and codes from
+    the game's academies that the built-in catalog may not know yet."""
+
+    def __init__(self, live=()) -> None:
+        names = {n for courses in DISCIPLINES.values() for n in courses}
+        names.update(a for aliases in COURSE_ALIASES.values() for a in aliases)
+        names.update(n for nicks in COURSE_NICKNAMES.values() for n in nicks)
+        names.update(code for _, _, code in TRAINING_CODES)
+        names.update(str(n) for n in live)
+        spelled = {_words(name.lower()) for name in names}
+        spelled |= {_SUFFIX.sub("", name) for name in spelled}
+        spelled = {n for n in spelled if len(n) >= 2 and not _GENERIC.match(n)}
+        words = {w for name in spelled for w in name.split()}
+        self._vocabulary = tuple(sorted(
+            w for w in words if len(w) >= 6 and w not in _NOT_A_TYPO
+        ))
+        self._words = frozenset(words | {n.replace(" ", "") for n in spelled})
+        ordered = sorted(spelled, key=len, reverse=True)
+        # Spaces are optional: "smokejumper", "swiftwater", "k9".
+        self._pattern = re.compile(
+            r"\b(?:" + "|".join(n.replace(" ", " ?") for n in ordered) + r")s?\b"
+        )
+        self._fixed: dict[str, str] = {}
+
+    def _fix(self, word: str) -> str:
+        """A mistyped course word ("detectve") as the catalog spells it."""
+        if len(word) < 6 or word in self._words or word in _NOT_A_TYPO:
+            return word
+        if word not in self._fixed:
+            if len(self._fixed) > 5000:
+                self._fixed.clear()
+            close = difflib.get_close_matches(
+                word, self._vocabulary, n=1, cutoff=0.85
+            )
+            self._fixed[word] = close[0] if close else word
+        return self._fixed[word]
+
+    def normalize(self, sentence: str) -> str:
+        """*sentence* (already through ``_words``) with every course name
+        replaced by one stand-in."""
+        sentence = " ".join(self._fix(w) for w in sentence.split())
+        sentence = self._pattern.sub(
+            lambda m: _ANY_COURSE + (
+                " training" if "training" in m.group(0) else ""
+            ),
+            sentence,
+        )
+        return sentence.replace("training training", "training")
+
+
+#: Never a course name on its own, whatever a live list says.
+_GENERIC = re.compile(
+    r"(?:training|course|class|fire|police|ems|rescue|other|start|open|get)$"
+)
+DEFAULT_COURSES = CourseNames()
+
+_COURSE = re.compile(rf"\b{_ANY_COURSE}\b")
 #: "training" and its usual typos (traning, trainning, trainig, traing).
 _TRAINING = re.compile(r"\btr(?:ai|ia|a|i)n{1,2}(?:ing|in|ig|ign|ng|g)s?\b")
 _CLASS = re.compile(r"\b(?:clas(?:s|ses|es)?|courses?)\b")
@@ -253,10 +396,13 @@ def _sentence_asks(sentence: str, question: bool, mission_call: bool) -> bool:
     return False
 
 
-def asks_for_training(text: str, *, mission_call: bool = False) -> bool:
+def asks_for_training(
+    text: str, *, mission_call: bool = False,
+    courses: CourseNames = DEFAULT_COURSES,
+) -> bool:
     """True when *text* asks for a training or how to get one. English only,
     like the alliance. *mission_call*: the message was shared from a mission,
-    so a bare course name means units."""
+    so a bare course name means units. *courses*: the names to look for."""
     raw = str(text or "").strip()
     if not raw or len(raw) > MAX_QUESTION_LENGTH or raw[0] in "!/":
         return False
@@ -264,18 +410,22 @@ def asks_for_training(text: str, *, mission_call: bool = False) -> bool:
     if _EXPLAINS.search(_words(cleaned)):
         return False
     # "SWAT training" and nothing else; with a name it answers somebody.
-    if "@" not in raw and _BARE.search(_words(cleaned)):
+    if "@" not in raw and _BARE.search(courses.normalize(_words(cleaned))):
         return True
     for part in re.findall(r"[^.!?\n]+[.!?\n]*", cleaned):
-        if _sentence_asks(_words(part), "?" in part, mission_call):
+        if _sentence_asks(
+            courses.normalize(_words(part)), "?" in part, mission_call
+        ):
             return True
     return False
 
 
-def mentions_training(text: str) -> bool:
+def mentions_training(
+    text: str, *, courses: CourseNames = DEFAULT_COURSES
+) -> bool:
     """Anything that names a training, class or course: the candidates an
     admin reviews with ``!traininghelp scan``."""
-    words = _words(_clean(text))
+    words = courses.normalize(_words(_clean(text)))
     return bool(
         _TRAINING.search(words)
         or _CLASS.search(_NOT_A_CLASS.sub(" ", words))

@@ -18,7 +18,6 @@ import discord
 from discord.ext import commands
 
 from ..services.training_help import COOLDOWN_SECONDS
-from ..services.training_questions import asks_for_training, mentions_training
 from .admin import is_fra_admin
 
 log = logging.getLogger(__name__)
@@ -47,7 +46,7 @@ class TrainingHelpCog(commands.Cog):
             or getattr(message.author, "bot", False)
         ):
             return
-        if not asks_for_training(message.content):
+        if not await self.help.asks(message.content):
             return
         person = f"discord:{message.author.id}"
         if not self.help.claim(person):
@@ -117,7 +116,7 @@ class TrainingHelpCog(commands.Cog):
         """`!traininghelp test Can I get swat training`"""
         await ctx.send(
             "✅ I recognize that as a training question."
-            if asks_for_training(text)
+            if await self.help.asks(text)
             else "❌ I do not recognize that as a training question."
         )
 
@@ -192,9 +191,9 @@ class TrainingHelpCog(commands.Cog):
                     if not text:
                         continue
                     line = " ".join(text.split())[:300]
-                    if asks_for_training(text):
+                    if await self.help.asks(text):
                         hit[line] = hit.get(line, 0) + 1
-                    elif mentions_training(text):
+                    elif await self.help.mentions(text):
                         missed[line] = missed.get(line, 0) + 1
             except discord.HTTPException as exc:
                 notes.append(f"#{channel.name}: could not be read ({exc})")
