@@ -15,6 +15,12 @@ Every scan (6-hourly) walks the freshly synced member roster:
   later dip starts over at warning 1. (The old bot never reset, which is
   why it kept warning members who had already fixed their tax.)
 
+* **a member who HAD the minimum and lowers it** gets no friendly
+  reminder: right after the roster sync that shows it, warning 1 goes out
+  as an official warning (``warn_dropped``). From there the ladder is the
+  normal one. Drops from before this existed, or from while the warnings
+  were switched off, are left to the normal ladder.
+
 Correctness guards (each one exists because its absence sent wrong PMs):
 
 * **stale-roster gate** — rates come from the hourly members sync; when
@@ -123,6 +129,40 @@ WARNING_PRESETS: dict[int, tuple[str, str]] = {
 }
 
 
+#: Warning 1 for a member who had the minimum and lowered it: they know
+#: where the setting is, so no "maybe you forgot" reminder.
+DROPPED_PRESET = (
+    "Official warning: You lowered your alliance donation below 5%",
+    "Hello {username},\n\n"
+    "This is an official warning regarding your alliance donation.\n\n"
+    "Your alliance donation was set to at least 5%, but it has been lowered below the required minimum. According to "
+    "our Code of Conduct, rule 4.1, every member must keep their alliance donation at 5% or higher at all times.\n\n"
+    "Please set your alliance donation back to at least 5% as soon as possible.\n\n"
+    "How to update your alliance donation:\n\n"
+    "1. Open the menu.\n"
+    "2. Click on Show Alliance.\n"
+    "3. Go to Alliance Funds.\n"
+    "4. Set your donation percentage to at least 5%.\n\n"
+    "Failure to correct this may result in further action, up to removal from the alliance.",
+)
+DROPPED_REASON = (
+    "4.1. 5% donation to alliance — lowered the alliance donation below the "
+    "required 5% minimum (automated warning 1/" + str(MAX_WARNINGS) + ")"
+)
+#: More members than this dropping in ONE roster sync is a misread page,
+#: not a mass decision: nobody gets an immediate warning over it.
+MAX_DROPS_PER_SYNC = 25
+_DROP_KEY = "taxwarn_dropped:"
+_DROP_CHECKPOINT = "taxwarn_drop_event_id"
+
+
+def _percent(raw: str | None) -> float | None:
+    try:
+        return float(str(raw).strip().rstrip("%"))
+    except ValueError:
+        return None
+
+
 #: The register mirror of each warning level (source='tax'), so the
 #: member's dossier shows ONE consolidated sanction overview. These do
 #: NOT advance the CoC-5 escalation ladder (the repo's countable filter
@@ -202,7 +242,73 @@ class TaxWarningService:
     def dry_run(self) -> bool:
         return self.cfg.automation.dry_run
 
-    async def scan(self, *, force: bool = False) -> list[str]:
+    async def warn_dropped(self) -> list[str]:
+        """Right after a roster sync: warn members who just lowered their
+        donation below the minimum, instead of waiting for the next scan."""
+        lines = await self._note_drops(queue=self._auto.enabled)
+        if self._auto.enabled and await self.state.with_prefix(_DROP_KEY):
+            lines += await self.scan(dropped_only=True)
+        return lines
+
+    async def _note_drops(self, *, queue: bool) -> list[str]:
+        """Queue members whose rate went from at/above the minimum to below
+        it since the last look. ``queue=False`` only moves the checkpoint,
+        so switching the warnings on never fires at old drops."""
+        checkpoint = await self.state.get(_DROP_CHECKPOINT)
+        first_run = checkpoint is None
+        rows = await self.members.contribution_changes_after(int(checkpoint or 0))
+        if not rows:
+            if first_run:
+                await self.state.set(_DROP_CHECKPOINT, "0")
+            return []
+        dropped: dict[int, str] = {}
+        if queue and not first_run:
+            for row in rows:
+                old, new = _percent(row["old_value"]), _percent(row["new_value"])
+                if old is None or new is None:
+                    continue
+                if new >= self._auto.min_rate:
+                    dropped.pop(row["mc_user_id"], None)  # back up again
+                elif old >= self._auto.min_rate:
+                    dropped[row["mc_user_id"]] = row["occurred_at"]
+        lines: list[str] = []
+        if len(dropped) > MAX_DROPS_PER_SYNC:
+            lines.append(ActionLine(
+                f"⚠️ {len(dropped)} members dropped below the donation "
+                "minimum at once. That looks like a misread member list, so "
+                "nobody was warned immediately; check the member list.",
+                key="tax:mass-drop",
+            ))
+            dropped = {}
+        for mc_user_id, when in dropped.items():
+            await self.state.set(f"{_DROP_KEY}{mc_user_id}", when)
+            await self.state.delete(self._attempts_key(mc_user_id))
+        await self.state.set(_DROP_CHECKPOINT, str(rows[-1]["id"]))
+        return lines
+
+    async def _pending_drops(self, roster) -> dict[int, str]:
+        """Queued drops that still need their warning."""
+        pending: dict[int, str] = {}
+        for key, when in await self.state.with_prefix(_DROP_KEY):
+            mc_user_id = int(key.removeprefix(_DROP_KEY))
+            member = roster.get(mc_user_id)
+            rate = member["contribution_rate"] if member is not None else None
+            trail = await self.warnings.get(mc_user_id)
+            if (
+                rate is None or rate >= self._auto.min_rate
+                or (trail is not None and (
+                    trail["kicked_at"]
+                    or (trail["last_warning_at"] or "") > when
+                ))
+            ):
+                await self.state.delete(key)  # gone, fixed or already warned
+                continue
+            pending[mc_user_id] = when
+        return pending
+
+    async def scan(
+        self, *, force: bool = False, dropped_only: bool = False,
+    ) -> list[str]:
         """One warning pass. Returns human summary lines (also logged);
         an empty list means nothing needed doing. ``force`` (the manual
         command) runs even when the schedule switch is off."""
@@ -211,7 +317,7 @@ class TaxWarningService:
         run_id = await self.runs.start("tax_warnings")
         lines: list[str] = []
         try:
-            lines = await self._scan(force=force)
+            lines = await self._scan(force=force, dropped_only=dropped_only)
             await self.runs.finish(
                 run_id, status="success", rows_parsed=len(lines),
                 message=" | ".join(lines)[:500] or None,
@@ -223,10 +329,12 @@ class TaxWarningService:
             log.info("tax warnings: %s", line)
         return lines
 
-    async def _scan(self, *, force: bool) -> list[str]:
+    async def _scan(
+        self, *, force: bool, dropped_only: bool = False,
+    ) -> list[str]:
         now = dt.datetime.now(dt.timezone.utc)
+        lines = await self._note_drops(queue=True)
         roster = await self.members.active_members()
-        lines: list[str] = []
 
         # 1. Resolve first: anyone with an open warning trail whose CURRENT
         #    rate meets the minimum is reset — warnings stop immediately.
@@ -276,12 +384,19 @@ class TaxWarningService:
         lines.extend(await self._verify_kicks(roster, now))
 
         # 2. Warn who is due, worst rate first, capped per run.
+        #    Members who just lowered their donation go first.
+        drops = await self._pending_drops(roster)
         sent = 0
         for member in sorted(
             roster.values(),
-            key=lambda m: (m["contribution_rate"] or 0.0, str(m["name"]).casefold()),
+            key=lambda m: (m["mc_user_id"] not in drops,
+                           m["contribution_rate"] or 0.0,
+                           str(m["name"]).casefold()),
         ):
             if sent >= self._auto.max_per_run:
+                break
+            dropped = member["mc_user_id"] in drops
+            if dropped_only and not dropped:
                 break
             rate = member["contribution_rate"]
             attempts_key = self._attempts_key(member["mc_user_id"])
@@ -293,9 +408,22 @@ class TaxWarningService:
             if rate is None:
                 continue
             hours_member = _hours_since(member["first_seen_at"], now)
-            if hours_member is not None and hours_member < self._auto.grace_hours:
+            if (
+                not dropped and hours_member is not None
+                and hours_member < self._auto.grace_hours
+            ):
                 continue  # too new for automated warnings
             state = await self.warnings.get(member["mc_user_id"])
+            if dropped and state is not None and state["warning_count"]:
+                # They had fixed it in between without a scan noticing:
+                # that trail is over, this is a new one.
+                if not self.dry_run:
+                    await self.warnings.mark_resolved(member["mc_user_id"])
+                    await self._revoke_tax_warning_sanctions(
+                        member["mc_user_id"], str(member["name"]),
+                        "donation fixed",
+                    )
+                state = None
             count = state["warning_count"] if state is not None else 0
             if count >= MAX_WARNINGS:
                 line = await self._handle_kick_due(member, state, now)
@@ -311,11 +439,15 @@ class TaxWarningService:
                 # hit). Stay silent until they fix their rate (clears above).
                 continue
             level = count + 1
-            subject, body = WARNING_PRESETS[level]
+            subject, body = DROPPED_PRESET if dropped else WARNING_PRESETS[level]
+            drop_key = f"{_DROP_KEY}{member['mc_user_id']}"
             if self.dry_run:
+                if dropped:
+                    await self.state.delete(drop_key)  # reported once
                 lines.append(
                     f"📝 [dry-run] would send warning {level} to "
-                    f"{member['name']} ({rate:g}%)"
+                    f"{member['name']} ({rate:g}%"
+                    f"{', lowered their donation' if dropped else ''})"
                 )
                 sent += 1
                 continue
@@ -345,6 +477,7 @@ class TaxWarningService:
                 attempts += 1
                 await self.state.set(attempts_key, str(attempts))
                 if attempts >= MAX_SEND_ATTEMPTS:
+                    await self.state.delete(drop_key)
                     lines.append(ActionLine(
                         f"🚫 {member['name']}: warning {level} could not be "
                         f"delivered after {MAX_SEND_ATTEMPTS} attempts — giving "
@@ -362,7 +495,9 @@ class TaxWarningService:
             await self.warnings.record_warning(
                 member["mc_user_id"], str(member["name"]), count=level,
             )
-            await self._record_tax_sanction(member, level)
+            if dropped:
+                await self.state.delete(drop_key)
+            await self._record_tax_sanction(member, level, dropped=dropped)
             # Also into the central member-action log, so the warning shows
             # up in the member's dossier/timeline — the tax_warnings table
             # alone is invisible there.
@@ -372,7 +507,8 @@ class TaxWarningService:
                     mc_user_id=int(member["mc_user_id"]),
                     actor_name=str(member["name"]),
                     action="tax_warning_sent",
-                    detail=f"tax warning {level} (contribution below the "
+                    detail=f"tax warning {level} (contribution "
+                           f"{'lowered ' if dropped else ''}below the "
                            f"{self._auto.min_rate:g}% minimum)"
                            + (" — delivery not confirmed by the game"
                               if unconfirmed else ""),
@@ -550,7 +686,9 @@ class TaxWarningService:
             return int(link["discord_id"])
         return None
 
-    async def _record_tax_sanction(self, member, level: int) -> None:
+    async def _record_tax_sanction(
+        self, member, level: int, *, dropped: bool = False,
+    ) -> None:
         """Mirror a sent warning into the sanctions register so the
         member's dossier shows one overview. Best-effort: bookkeeping
         must never disturb the send flow."""
@@ -562,7 +700,8 @@ class TaxWarningService:
                 admin_discord_id=0,
                 admin_name="FRA Bot (tax warnings)",
                 sanction_type=TAX_SANCTION_TYPES[level],
-                reason=TAX_SANCTION_REASON.format(level=level),
+                reason=(DROPPED_REASON if dropped
+                        else TAX_SANCTION_REASON.format(level=level)),
                 reason_category="4.1",
                 source="tax",
             )

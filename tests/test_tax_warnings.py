@@ -602,3 +602,137 @@ async def test_unstuck_kick_revokes_the_mirrored_kick_sanction(db):
     ]
     # The disproven kick is revoked; the retry recorded a fresh one.
     assert sorted(r["status"] for r in kicks) == ["active", "revoked"]
+
+
+# -- lowering the donation below the minimum ---------------------------------
+
+@pytest.fixture
+def outbox(monkeypatch):
+    sent = []
+
+    async def fake_send(client, recipient, subject, body):
+        sent.append((recipient, subject))
+        return outcome["ok"]
+
+    outcome = {"ok": True}
+    monkeypatch.setattr(
+        "fra_bot.mc.messages.send_new_message", _as_new_message(fake_send)
+    )
+    sent_box = SimpleNamespace(sent=sent, outcome=outcome)
+    return sent_box
+
+
+async def _sync(db, **rates):
+    """One roster sync, through the real change detection."""
+    from fra_bot.db.repos import MembersRepo, RunsRepo
+
+    run_id = await RunsRepo(db).start("members")
+    await MembersRepo(db).apply_roster(run_id, [
+        {"mc_user_id": sum(map(ord, name)), "name": name,
+         "contribution_rate": rate} for name, rate in rates.items()
+    ], detect_changes=True)
+    await RunsRepo(db).finish(run_id, status="success")
+
+
+async def _drop_ready(db, **cfg):
+    """A service that has already seen a donation change (checkpoint set)."""
+    svc = TaxWarningService(_cfg(**cfg), FakeClient(), db)
+    await _sync(db, Seed=5.0)
+    await _sync(db, Seed=6.0)
+    assert await svc.warn_dropped() == []
+    return svc
+
+
+async def test_lowering_the_donation_gets_an_official_warning_at_once(db, outbox):
+    from fra_bot.db.repos import SanctionsRepo
+
+    svc = await _drop_ready(db)
+    await _sync(db, Seed=6.0, Dropper=5.0, Never=1.0)
+    await _sync(db, Seed=6.0, Dropper=2.0, Never=2.0)
+    lines = await svc.warn_dropped()
+    assert len(lines) == 1 and "Dropper" in lines[0]
+    assert [r for r, _ in outbox.sent] == ["Dropper"]   # no grace, no Never
+    assert outbox.sent[0][1].startswith("Official warning")
+    row = (await SanctionsRepo(db).for_member(name="Dropper"))[0]
+    assert row["sanction_type"] == "Warning - Official 1st warning"
+    assert "lowered" in row["reason"] and row["source"] == "tax"
+    # Neither the next sync nor the regular scan warns for it again.
+    await _sync(db, Seed=6.0, Dropper=1.0, Never=2.0)
+    assert await svc.warn_dropped() == []
+    assert await svc.scan() == []
+    assert len(outbox.sent) == 1
+    # A week later the normal ladder continues with warning 2.
+    await db.execute("UPDATE members SET first_seen_at = ?", (_iso(9),))
+    await db.execute("UPDATE tax_warnings SET last_warning_at = ?", (_iso(8),))
+    assert any("warning 2/3" in line for line in await svc.scan())
+
+
+async def test_regular_scan_that_comes_first_sends_the_official_text(db, outbox):
+    svc = await _drop_ready(db)
+    await _sync(db, Seed=6.0, Dropper=5.0)
+    await _sync(db, Seed=6.0, Dropper=0.0)
+    await svc.scan()
+    assert [s.split(":")[0] for _, s in outbox.sent] == ["Official warning"]
+    assert await svc.warn_dropped() == [] and len(outbox.sent) == 1
+
+
+async def test_drops_from_before_or_while_switched_off_are_not_chased(db, outbox):
+    # Before the first run.
+    await _sync(db, Old=5.0)
+    await _sync(db, Old=1.0)
+    svc = TaxWarningService(_cfg(), FakeClient(), db)
+    assert await svc.warn_dropped() == []
+    # While the warnings are off.
+    svc._auto.enabled = False
+    await _sync(db, Old=6.0)
+    await _sync(db, Old=1.0)
+    assert await svc.warn_dropped() == []
+    svc._auto.enabled = True
+    assert await svc.warn_dropped() == []
+    assert outbox.sent == []
+
+
+async def test_drop_fixed_before_the_warning_is_let_go(db, outbox):
+    svc = await _drop_ready(db)
+    await _sync(db, Seed=1.0)
+    await _sync(db, Seed=7.0)
+    assert await svc.warn_dropped() == [] and outbox.sent == []
+
+
+async def test_every_new_drop_is_warned_again(db, outbox):
+    svc = await _drop_ready(db)
+    await _sync(db, Seed=1.0)
+    await svc.warn_dropped()
+    # Up and down again without a pass in between; the first warning is
+    # an hour old.
+    await db.execute("UPDATE tax_warnings SET last_warning_at = ?", (_iso(0.05),))
+    await _sync(db, Seed=6.0)
+    await _sync(db, Seed=1.0)
+    lines = await svc.warn_dropped()
+    assert any("warning 1/3" in line for line in lines)
+    assert len(outbox.sent) == 2
+
+
+async def test_rejected_drop_warning_is_retried_then_given_up(db, outbox):
+    svc = await _drop_ready(db)
+    outbox.outcome["ok"] = False
+    await _sync(db, Seed=1.0)
+    for _ in range(3):
+        assert len(await svc.warn_dropped()) == 1
+    assert await svc.warn_dropped() == [] and len(outbox.sent) == 3
+
+
+async def test_dry_run_reports_a_drop_once(db, outbox):
+    svc = await _drop_ready(db, dry_run=True)
+    await _sync(db, Seed=1.0)
+    assert "dry-run" in (await svc.warn_dropped())[0]
+    assert await svc.warn_dropped() == [] and outbox.sent == []
+
+
+async def test_a_misread_member_list_warns_nobody_at_once(db, outbox):
+    svc = await _drop_ready(db)
+    many = {f"M{i:03d}x{'y' * i}": 5.0 for i in range(30)}
+    await _sync(db, Seed=6.0, **many)
+    await _sync(db, Seed=6.0, **dict.fromkeys(many, 0.0))
+    lines = await svc.warn_dropped()
+    assert len(lines) == 1 and "misread" in lines[0] and outbox.sent == []
