@@ -26,7 +26,7 @@ from .trainings import merged_course_catalog, merged_course_codes
 log = logging.getLogger(__name__)
 
 #: The same person is answered at most once per this window, per side.
-COOLDOWN_SECONDS = 60 * 60
+COOLDOWN_SECONDS = 5 * 60
 #: Chat questions older than this (bot was offline) are not answered late.
 MAX_GAME_AGE_SECONDS = 30 * 60
 #: Askers named in one in-game reply (one public post answers them all).
@@ -164,8 +164,8 @@ class TrainingHelpService:
             if self.claim(f"game:{message.mc_user_id or message.username}"):
                 names.append(message.username)
             else:
-                log.info("training help: %s was answered in-game less than an "
-                         "hour ago", message.username)
+                log.info("training help: %s was answered in-game within the "
+                         "cooldown", message.username)
         if not names:
             return 0
         if self.cfg.automation.dry_run:

@@ -180,7 +180,7 @@ automation:
     # board topic (automation.training.thread_id); needs the chat bridge to
     # be on and honours dry_run. Discord: a reply pointing to
     # request_channel_id, in every channel the bot can read. The same person
-    # is answered at most once per hour. Empty message = built-in text.
+    # is answered at most once per 5 minutes. Empty message = built-in text.
     game_enabled: false
     discord_enabled: false
     request_channel_id: 1421627971831070730
