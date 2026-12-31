@@ -897,6 +897,18 @@ class FRABot(commands.Bot):
             await self.leaver_cleanup.run()
         except Exception:
             log.exception("leaver request cleanup failed")
+        # Lowering the donation below the minimum is answered right away.
+        # Same lock as the 6-hourly scan (sends aren't idempotent); when
+        # that one is running, the drop waits for it or the next sync.
+        lock = self.job_lock("tax-warnings")
+        if not lock.locked():
+            try:
+                async with lock:
+                    lines = await self.tax_warnings.warn_dropped()
+                if lines:
+                    await self.notify_report("💰 **Tax warnings**", lines)
+            except Exception:
+                log.exception("donation drop warnings failed")
 
     async def _missions_forum_pass(self) -> None:
         """One missions-forum sync, with anything noteworthy (new posts,

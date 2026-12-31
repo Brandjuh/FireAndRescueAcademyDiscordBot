@@ -597,7 +597,16 @@ and resets are posted to the admin log.
 **A member who fixes their donation is reset immediately** — warnings
 stop the moment the roster shows the rate at/above the minimum, and a
 later dip starts the ladder over at warning 1 instead of jumping straight
-to a kick. Honours the global `dry_run` (reports what it would send).
+to a kick.
+
+**A member who had the minimum and lowers it** skips the friendly
+reminder: warning 1 goes out as an official warning right after the
+hourly member sync that shows the drop. Warnings 2 and 3 and the kick
+follow the normal schedule. When more than 25 members drop in one sync,
+nobody is warned immediately and the admins are told, because that points
+to a misread member list.
+
+Honours the global `dry_run` (reports what it would send).
 `!fra taxwarnings` lists everyone below the minimum with their warning
 count; `!fra taxwarnings scan` runs a pass on demand. All knobs are
 live-settable via `!fra set` (`tax_warnings.min_rate`, `min_days_between`,

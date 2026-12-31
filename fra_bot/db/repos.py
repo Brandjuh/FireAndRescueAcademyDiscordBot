@@ -318,6 +318,15 @@ class MembersRepo:
                 )
         return events
 
+    async def contribution_changes_after(self, event_id: int) -> list[aiosqlite.Row]:
+        """Donation-rate changes seen by the roster sync, oldest first."""
+        async with self._db.conn.execute(
+            "SELECT * FROM member_events WHERE id > ? "
+            "AND event_type = 'contribution_changed' ORDER BY id ASC",
+            (event_id,),
+        ) as cur:
+            return list(await cur.fetchall())
+
     async def pending_events(self, limit: int = 25) -> list[aiosqlite.Row]:
         async with self._db.conn.execute(
             "SELECT * FROM member_events WHERE posted_at IS NULL ORDER BY id ASC LIMIT ?",
