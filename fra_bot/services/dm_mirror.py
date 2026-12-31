@@ -32,6 +32,7 @@ import logging
 import discord
 
 from ..config import Config
+from ..core.admin_alerts import ActionLine
 from ..db.database import Database
 from ..db.repos import DmMirrorRepo, DmSystemRepo, MemberPrefsRepo, MembersRepo
 from ..mc import mailbox
@@ -188,10 +189,11 @@ class DmMirrorService:
                 # A configured-but-unresolvable channel used to fail in
                 # total silence — exactly the wrong behaviour for a
                 # feature whose whole point is visibility.
-                system_warning = (
+                system_warning = ActionLine(
                     f"⚠️ system-message channel {configured_system} is "
                     "configured but not reachable (wrong id, or the bot "
-                    "lacks access) — nothing was posted"
+                    "lacks access) — nothing was posted",
+                    key="system-message-channel",
                 )
                 system_posted, system_failed = 0, len(system_rows)
             else:

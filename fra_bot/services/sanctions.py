@@ -28,6 +28,7 @@ import datetime as dt
 import logging
 
 from ..config import Config
+from ..core.admin_alerts import ActionLine
 from ..db.database import Database, utcnow_iso
 from ..db.repos import (
     LinksRepo,
@@ -312,13 +313,13 @@ class SanctionService:
             verb = (
                 "mute" if action_key == "chat_ban_set" else "chat-ban removal"
             )
-            lines.append(
+            lines.append(ActionLine(
                 f"⚠️ the {verb} for "
                 f"**{row['mc_username'] or row['mc_user_id']}** (sanction "
                 f"#{sanction_id}) never appeared in the game log — it "
                 "probably did not stick. Check the bot account's "
                 "Moderator action rights (and the chat-ban route)."
-            )
+            ))
         return lines
 
     async def _log_row_exists(
@@ -477,7 +478,9 @@ class SanctionService:
             f"(by {by})",
         )
         note = result["mute_note"] or ""
-        return (
+        # On record but not muted in the game: an admin has to do it.
+        kind = str if note.startswith("in-game chat ban set") else ActionLine
+        return kind(
             f"🔇 **{name}** escalation-muted ({mute_type}, {count} CoC "
             f"offenses) — sanction #{result['sanction_id']}. {note}"
         )
@@ -500,7 +503,7 @@ class SanctionService:
             # click always gets the answer; the auto pass alerts ONCE and
             # then stays quiet — without a recorded consequence this
             # member would otherwise re-alert every 5-minute pass.
-            line = (
+            line = ActionLine(
                 f"⚠️ **{name}** reached the CoC 5.3 removal step "
                 f"({count} offenses) but cannot be kicked "
                 + ("(no MissionChief id on record)" if mc_user_id is None
@@ -534,12 +537,15 @@ class SanctionService:
             if latest_offense_id is not None:
                 attempts = await self._bump_attempts(latest_offense_id)
                 if attempts >= ESCALATION_MAX_ATTEMPTS:
-                    return (
+                    return ActionLine(
                         f"🚫 escalation kick for **{name}** failed "
                         f"{attempts}× — giving up ({detail}). Check the "
                         "bot account's alliance rights and kick manually."
                     )
-            return f"⚠️ escalation kick for **{name}** failed — {detail}"
+                return f"⚠️ escalation kick for **{name}** failed — {detail}"
+            return ActionLine(
+                f"⚠️ escalation kick for **{name}** failed — {detail}"
+            )
         result = await self.issue(
             mc_user_id=mc_user_id, mc_username=name,
             discord_user_id=discord_user_id, admin_discord_id=0,

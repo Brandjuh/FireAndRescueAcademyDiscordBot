@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 
 from bs4 import BeautifulSoup
 
+from ..core.admin_alerts import NO_ALERT
 from .errors import MissionChiefError, ParseError
 
 log = logging.getLogger(__name__)
@@ -277,7 +278,11 @@ async def save_alliance_texts(
     after = _snapshot(after_form)
     collateral = _collateral(form, after_form, set(by_name))
     if collateral:
-        log.error("alliance text save changed untouched fields: %s", collateral)
+        # Every caller reports SaveResult.collateral itself.
+        log.error(
+            "alliance text save changed untouched fields: %s", collateral,
+            extra=NO_ALERT,
+        )
 
     missing = [
         FIELDS[key].label for key, value in wanted.items()

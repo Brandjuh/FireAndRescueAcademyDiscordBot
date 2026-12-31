@@ -60,7 +60,11 @@ discord:
   guild_id: 0
   # Channel ids (0 = disabled)
   channels:
-    admin_log: 0          # bot health, errors, sync summaries
+    admin_log: 0          # bot health, sync summaries (nothing to do here)
+    # Everything an admin has to act on: applications and requests to
+    # decide, sanctions to review, failed kicks/mutes, broken jobs.
+    # 0 = the older per-topic channels, then admin_log.
+    admin_actions: 1421625293130567690
     applications: 0       # new alliance application alerts
     member_events: 0      # joins / leaves / role & contribution changes
     alliance_logs: 0      # mirrored MissionChief alliance log feed
@@ -79,7 +83,7 @@ discord:
                           # self-service "Delete my data" button. 0 = off.
                           # (Omitting the key falls back to the FRA channel
                           # baked into config.py.)
-    admin_approvals: 0    # approve/deny embeds for requests needing a decision
+    admin_approvals: 0    # approve/deny embeds when admin_actions is 0
     admin_reports: 0      # daily/monthly admin overview report (0 = admin_log)
     member_panel: 0       # member-management panel (dossier button)
     request_panel: 0      # training/building request panel
@@ -118,6 +122,9 @@ discord:
   admin_role_ids: []
   # Role that is always pinged by the eventpinger (Notify-Event).
   notify_event_role_id: 669496241591418890
+  # Also post technical errors from the log to admin_actions (each distinct
+  # error at most once a day). Live: `!fra set error_alerts off`.
+  error_alerts: true
   # Role pinged on new/updated-mission announcements in the
   # mission_announce channel (0 = message without a ping).
   mission_announce_role_id: 0

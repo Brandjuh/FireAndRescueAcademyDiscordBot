@@ -60,7 +60,11 @@ class DiscordChannels:
     member_events: int
     alliance_logs: int
     reports: int
-    # Approve/deny embeds for requests that need a staff decision.
+    # EVERYTHING an admin has to act on: decisions, failed kicks, broken
+    # jobs. 0 = the older per-topic channels, then the admin log.
+    admin_actions: int = 1421625293130567690
+    # Older channel for approve/deny embeds; only used when admin_actions
+    # is off or unreachable.
     admin_approvals: int = 0
     # The daily/monthly ADMIN overview report; 0 = the admin log.
     admin_reports: int = 0
@@ -142,6 +146,9 @@ class DiscordConfig:
     # pinging Notify-Event + the resolved region role. 0 = watcher off.
     event_watch_channel_id: int = 544461383358480385
     event_watch_app_id: int = 743939319122886657
+    # Also post technical errors from the log to channels.admin_actions
+    # (each distinct error at most once a day).
+    error_alerts: bool = True
 
 
 @dataclass(frozen=True)
@@ -668,6 +675,9 @@ def load_config(path: str | Path = "config.yaml") -> Config:
                 member_events=int(channels.get("member_events", 0)),
                 alliance_logs=int(channels.get("alliance_logs", 0)),
                 reports=int(channels.get("reports", 0)),
+                admin_actions=int(
+                    channels.get("admin_actions", 1421625293130567690)
+                ),
                 admin_approvals=int(channels.get("admin_approvals", 0)),
                 admin_reports=int(channels.get("admin_reports", 0)),
                 member_panel=int(channels.get("member_panel", 0)),
@@ -732,6 +742,9 @@ def load_config(path: str | Path = "config.yaml") -> Config:
             event_watch_app_id=int(
                 _get(raw, "discord", "event_watch_app_id",
                      default=743939319122886657)
+            ),
+            error_alerts=bool(
+                _get(raw, "discord", "error_alerts", default=True)
             ),
         ),
         automation=AutomationConfig(

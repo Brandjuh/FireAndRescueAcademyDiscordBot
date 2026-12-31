@@ -29,6 +29,7 @@ import re
 from collections.abc import Awaitable, Callable
 
 from ..config import Config
+from ..core.admin_alerts import ActionLine
 from ..db.database import Database
 from ..db.repos import MembersRepo, StateRepo
 from ..mc.alliance_text import SaveResult, clean_value, save_alliance_texts
@@ -362,10 +363,10 @@ class AnnouncementsService:
                 lines.append("✅ auto-refresh works again.")
         elif result.detail != previous:
             await self.state.set(LAST_ERROR_KEY, result.detail)
-            lines.append(f"⚠️ auto-refresh failed: {result.detail}")
+            lines.append(ActionLine(f"⚠️ auto-refresh failed: {result.detail}"))
         if result.collateral:
-            lines.append(
+            lines.append(ActionLine(
                 "🚨 the save also changed: " + ", ".join(result.collateral)
                 + " — check the alliance texts in the game!"
-            )
+            ))
         return lines

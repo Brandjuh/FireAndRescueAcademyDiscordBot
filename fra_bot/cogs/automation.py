@@ -12,7 +12,7 @@ reference bot's behaviour):
   the Discord DM can't be delivered (DMs closed), the fallback is an
   **in-game PM** (mirrored into the DM forum) — never a mention in the
   request channel;
-* an **approve/deny decision embed** in the ``admin_approvals`` channel
+* an **approve/deny decision embed** in the ``admin_actions`` channel
   when a training/building request fails — Approve re-queues the request
   for a fresh attempt, Deny closes it with a reason that is posted back to
   the board and DM'd to a Discord requester. The buttons are restart-safe:
@@ -31,6 +31,7 @@ import re
 import discord
 from discord.ext import commands, tasks
 
+from ..core.admin_alerts import action_channel
 from ..db.repos import AutomationRepo
 from ..services.buildings import NAME_HINT, queue_ahead_text
 
@@ -402,8 +403,7 @@ class AutomationCog(commands.Cog):
 
     async def _post_approval(self, row) -> None:
         channel = (
-            self.bot.channel_for("admin_approvals")
-            or self.bot.channel_for("admin_log")
+            action_channel(self.bot, "admin_approvals")
         )
         if channel is None:
             return

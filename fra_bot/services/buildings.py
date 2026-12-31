@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 import aiosqlite
 
 from ..config import Config
+from ..core.admin_alerts import NO_ALERT, ActionLine
 from ..db.database import Database, utcnow_iso
 from ..geo.geocoder import GeocodeError, Geocoder
 from ..geo.maps_links import find_maps_links
@@ -749,6 +750,7 @@ class BuildingsService(BoardRequestService):
                 "building request %s was re-queued after it already built "
                 "%s — refusing to build again",
                 request_id, f"#{built}" if built else "(id unknown)",
+                extra=NO_ALERT,  # notify_action below
             )
             await self.requests.set_status(
                 request_id, "done",
@@ -758,7 +760,7 @@ class BuildingsService(BoardRequestService):
                 payload=json.dumps(payload),
             )
             # Injected from bot.py (the service is Discord-free).
-            notify = getattr(self, "notify_admin", None)
+            notify = getattr(self, "notify_action", None)
             if notify is not None:
                 await notify(
                     f"⚠️ Building request #{request_id} was re-queued after "
@@ -1541,7 +1543,8 @@ class BuildingsService(BoardRequestService):
         coords = f"{candidate.latitude:.5f},{candidate.longitude:.5f}"
         if self.dry_run or not BrowserBuilder.available():
             reason = "dry-run" if self.dry_run else "Playwright not installed"
-            return (
+            kind = str if self.dry_run else ActionLine
+            return kind(
                 f"📝 {building_type}: [{reason}] would build '{candidate.name}' "
                 f"at {where} ({coords})"
             )
@@ -1558,7 +1561,7 @@ class BuildingsService(BoardRequestService):
                 address=candidate.address,
             )
         except BrowserUnavailable as exc:
-            return f"⚠️ {building_type}: {exc}"
+            return ActionLine(f"⚠️ {building_type}: {exc}")
         if result.ok and result.building_id is None:
             outcome, confirmed = await self._confirm_build(
                 building_type, candidate.latitude, candidate.longitude,
@@ -1567,12 +1570,12 @@ class BuildingsService(BoardRequestService):
             if outcome == "confirmed":
                 result = confirmed
             elif outcome == "absent":
-                return (
+                return ActionLine(
                     f"❌ {building_type}: submit accepted but no new building "
                     f"appeared on the APIs — likely refused ({result.detail})"
                 )
             else:
-                return (
+                return ActionLine(
                     f"⚠️ {building_type}: submitted but could not verify via "
                     f"the APIs — check the map ({result.detail})"
                 )
@@ -1602,7 +1605,7 @@ class BuildingsService(BoardRequestService):
                 f"✅ {building_type}: built '{candidate.name}' at {where} — "
                 f"{link}{suffix}"
             )
-        return f"❌ {building_type}: build failed — {result.detail}"
+        return ActionLine(f"❌ {building_type}: build failed — {result.detail}")
 
     async def _find_osm_candidate(self, building_type: str, existing: list):
         """Pick a random worldwide city, ask Overpass for real facilities of

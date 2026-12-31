@@ -136,6 +136,12 @@ egress, not a bug. The live deployment self-updates from `main` via
   EXPLAINING trainings. Tune against `tests/chat_samples/training_chat_*.txt`; get
   fresh lines with `!traininghelp scan`, strip names before committing.
 
+- **`log.error` posts to Discord.** Every ERROR record lands in
+  `channels.admin_actions` (once a day per problem), so use `log.warning`
+  for anything that retries by itself. Report lines a human must act on
+  are `ActionLine`s sent with `bot.notify_report`; cards go to
+  `action_channel(bot)`. See `fra_bot/core/admin_alerts.py`.
+
 ## Troubleshooting
 
 - `No module named fra_bot` running the driver from elsewhere → the

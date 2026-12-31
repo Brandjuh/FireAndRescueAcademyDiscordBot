@@ -42,6 +42,7 @@ import datetime as dt
 import logging
 
 from ..config import Config
+from ..core.admin_alerts import ActionLine
 from ..db.database import Database, utcnow_iso
 from ..db.repos import MembersRepo, RunsRepo, StateRepo, TaxWarningsRepo
 from ..mc.client import MissionChiefClient
@@ -262,12 +263,13 @@ class TaxWarningService:
             ROSTER_STALE_MINUTES_FLOOR,
         )
         if age_minutes is not None and age_minutes > stale_after:
-            lines.append(
+            lines.append(ActionLine(
                 f"⏭️ warning pass skipped: the member roster is "
                 f"{age_minutes / 60.0:.1f}h old (is the members sync "
                 "failing?) — nobody is warned or kicked on outdated "
-                "donation rates"
-            )
+                "donation rates",
+                key="tax:stale-roster",
+            ))
             return lines
 
         # 1.6 Verify that earlier kicks actually stuck.
@@ -343,12 +345,12 @@ class TaxWarningService:
                 attempts += 1
                 await self.state.set(attempts_key, str(attempts))
                 if attempts >= MAX_SEND_ATTEMPTS:
-                    lines.append(
+                    lines.append(ActionLine(
                         f"🚫 {member['name']}: warning {level} could not be "
                         f"delivered after {MAX_SEND_ATTEMPTS} attempts — giving "
                         "up (the recipient likely blocked the bot or is a ghost "
                         f"account). Last reason: {detail}"
-                    )
+                    ))
                 else:
                     lines.append(
                         f"⚠️ {member['name']}: warning {level} rejected "
@@ -453,11 +455,11 @@ class TaxWarningService:
                 )
             except Exception:  # noqa: BLE001 — bookkeeping must not stop the scan
                 log.exception("kick verification action log failed")
-            lines.append(
+            lines.append(ActionLine(
                 f"⚠️ {member['name']}: the earlier kick did NOT stick — they "
                 f"are still on the roster {kicked_h:.1f}h later. Check the "
                 "bot account's alliance rights; the kick stage will retry."
-            )
+            ))
         return lines
 
     async def _handle_kick_due(self, member, state, now: dt.datetime) -> str | None:
@@ -474,7 +476,7 @@ class TaxWarningService:
             if flagged is not None and flagged < self._auto.min_days_between * 24:
                 return None
             await self.warnings.mark_kick_flagged(member["mc_user_id"])
-            return (
+            return ActionLine(
                 f"⛔ {member['name']} ({rate:g}%) has {MAX_WARNINGS} unresolved "
                 "donation warnings — kick is due (auto_kick is off, handle "
                 "manually or `!fra set tax_warnings.auto_kick true`)"
@@ -487,7 +489,10 @@ class TaxWarningService:
         notice = await self._send_kick_notice(member)
         ok, detail = await kick_alliance_member(self.client, member["mc_user_id"])
         if not ok:
-            return f"⚠️ {member['name']}: automatic kick failed — {detail}{notice}"
+            return ActionLine(
+                f"⚠️ {member['name']}: automatic kick failed — {detail}{notice}",
+                key=f"tax:kick-failed:{member['mc_user_id']}",
+            )
         await self.warnings.mark_kicked(member["mc_user_id"])
         await self._record_tax_kick_sanction(member, detail)
         # Into the dossier/timeline too — and note that the claim still gets

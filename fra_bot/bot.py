@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import logging
 
 import discord
 from discord.ext import commands
 
 from .config import Config
+from .core import admin_alerts
+from .core.admin_alerts import NO_ALERT, ActionLine
 from .core.pacing import HumanPacer
 from .core.loop_watchdog import LoopStallWatchdog
 from .core.scheduler import Scheduler
@@ -42,6 +45,8 @@ BOARD_CLEANUP_INTERVAL_MINUTES = 10
 #: compares against ``upgrade_sweep_hours`` so the interval is live-settable
 #: without rescheduling, and a restart can't replay the sweep.
 UPGRADE_SWEEP_STATE_KEY = "building_upgrade:last_sweep"
+#: A sync job that failed this many times in a row does not fix itself.
+JOB_FAILURES_BEFORE_ALERT = 3
 
 
 def _parse_hhmm(value: str, *, default: tuple[int, int] = (3, 0)) -> tuple[int, int]:
@@ -93,6 +98,11 @@ class FRABot(commands.Bot):
         # a job that's already running on the scheduler (which would
         # duplicate ledger rows and repeat real MissionChief actions).
         self._job_locks: dict[str, asyncio.Lock] = {}
+        #: Consecutive MissionChief failures per job (see _guarded).
+        self._job_failures: dict[str, int] = {}
+        # Collects ERROR log records for the admin-action channel; from
+        # here on, so errors during startup are reported too.
+        self.error_alerts = admin_alerts.ErrorAlertHandler()
 
         self.members_sync = MembersSyncService(cfg, self.mc, self.db)
         self.applications_sync = ApplicationsSyncService(self.mc, self.db)
@@ -207,7 +217,7 @@ class FRABot(commands.Bot):
         self.buildings.is_admin_mc_id = self._mc_id_is_admin
         # So the service can raise the alarm when it refuses a duplicate
         # build without depending on Discord itself.
-        self.buildings.notify_admin = self.notify_admin
+        self.buildings.notify_action = self.notify_action
         # Same injection: the treasury sync must be able to say that a
         # period's final income snapshot was not stored.
         self.treasury_sync.notify_admin = self.notify_admin
@@ -224,6 +234,7 @@ class FRABot(commands.Bot):
         self._jobs_started = False
 
     async def setup_hook(self) -> None:
+        logging.getLogger().addHandler(self.error_alerts)
         self.loop_watchdog.start()
         await self.db.connect()
         from .db.repos import RunsRepo
@@ -353,7 +364,7 @@ class FRABot(commands.Bot):
             try:
                 await self.tree.sync(guild=guild)
             except discord.HTTPException as exc:
-                log.warning("Slash-command sync failed: %s", exc)
+                log.error("Slash-command sync failed: %s", exc)
 
         # The local web console shares this process's DB handle and paced
         # MC client — never run it as a second process against the DB.
@@ -438,6 +449,10 @@ class FRABot(commands.Bot):
     def _start_jobs(self) -> None:
         sync = self.cfg.sync
         sched = self.scheduler
+        sched.add_interval_job(
+            self._flush_error_alerts, minutes=1, name="error-alerts",
+            initial_delay_seconds=15.0,
+        )
 
         sched.add_interval_job(
             self._guarded(self.applications_sync.run, "applications"),
@@ -690,6 +705,10 @@ class FRABot(commands.Bot):
                     "🏗️ **Building upgrade sweep**\n"
                     + report.summary(floor=self.cfg.automation.building.min_alliance_funds)[:1800]
                 )
+                await self.notify_report(
+                    "🏗️ **Building upgrade sweep**",
+                    [ln for ln in report.lines if isinstance(ln, ActionLine)],
+                )
 
         sched.add_interval_job(
             self._guarded(_upgrade_sweep_if_due, "building-upgrade-sweep"),
@@ -712,9 +731,8 @@ class FRABot(commands.Bot):
         async def _daily_build_and_report() -> None:
             summary = await self.buildings.daily_build()
             if summary:
-                await self.notify_admin(
-                    "🏗️ **Daily worldwide auto-build**\n"
-                    + "\n".join(summary)[:1800]
+                await self.notify_report(
+                    "🏗️ **Daily worldwide auto-build**", summary
                 )
 
         sched.add_daily_job(
@@ -890,15 +908,16 @@ class FRABot(commands.Bot):
                 self.missions_forum.sync(), timeout=45 * 60
             )
         except asyncio.TimeoutError:
-            log.error("Missions-forum sync timed out after 45 min")
+            # Continues by itself next run, so not an admin alert.
+            log.error("Missions-forum sync timed out after 45 min", extra=NO_ALERT)
             await self.notify_admin(
                 "📚 **Missions forum**\n⏱️ sync timed out after 45 min — "
                 "aborted; the next run continues where it left off"
             )
             return
         if summary.get("error") or summary.get("changed"):
-            await self.notify_admin(
-                "📚 **Missions forum**\n" + "\n".join(summary["lines"])[:1800]
+            await self.notify_report(
+                "📚 **Missions forum**", self._summary_lines(summary)
             )
 
     async def _missions_forum_catchup(self) -> None:
@@ -920,15 +939,15 @@ class FRABot(commands.Bot):
                 self.vehicles_forum.sync(), timeout=45 * 60
             )
         except asyncio.TimeoutError:
-            log.error("Vehicles-forum sync timed out after 45 min")
+            log.error("Vehicles-forum sync timed out after 45 min", extra=NO_ALERT)
             await self.notify_admin(
                 "🚒 **Vehicles forum**\n⏱️ sync timed out after 45 min — "
                 "aborted; the next run continues where it left off"
             )
             return
         if summary.get("error") or summary.get("changed"):
-            await self.notify_admin(
-                "🚒 **Vehicles forum**\n" + "\n".join(summary["lines"])[:1800]
+            await self.notify_report(
+                "🚒 **Vehicles forum**", self._summary_lines(summary)
             )
 
     async def _vehicles_forum_catchup(self) -> None:
@@ -945,8 +964,8 @@ class FRABot(commands.Bot):
         """One rank-role sync; noteworthy outcomes go to the admin channel."""
         summary = await self.rank_roles.sync()
         if summary.get("error") or summary.get("changed"):
-            await self.notify_admin(
-                "🎖️ **Rank roles**\n" + "\n".join(summary["lines"])[:1800]
+            await self.notify_report(
+                "🎖️ **Rank roles**", self._summary_lines(summary)
             )
 
     async def _class_availability_pass(self) -> None:
@@ -979,8 +998,8 @@ class FRABot(commands.Bot):
             summary.get("error") or summary.get("failed")
             or summary.get("system_failed") or summary.get("system_warning")
         ):
-            await self.notify_admin(
-                "📬 **DM mirror**\n" + "\n".join(summary["lines"])[:1800]
+            await self.notify_report(
+                "📬 **DM mirror**", self._summary_lines(summary)
             )
 
     async def _leave_feedback_pass(self) -> None:
@@ -993,18 +1012,14 @@ class FRABot(commands.Bot):
     async def _announcements_pass(self) -> None:
         lines = await self.announcements.run()
         if lines:
-            await self.notify_admin(
-                "📢 **Alliance announcements**\n" + "\n".join(lines)[:1800]
-            )
+            await self.notify_report("📢 **Alliance announcements**", lines)
 
     async def _tax_warning_pass(self) -> None:
-        """One warning scan, with every action mirrored to the admin
-        channel so warnings/resets/kick flags are visible in Discord."""
+        """One warning scan, with every action mirrored to Discord: what
+        an admin must do to admin_actions, the rest to the admin log."""
         lines = await self.tax_warnings.scan()
         if lines:
-            await self.notify_admin(
-                "💰 **Tax warnings**\n" + "\n".join(lines)[:1800]
-            )
+            await self.notify_report("💰 **Tax warnings**", lines)
 
     async def _sanction_review_pass(self) -> None:
         """Import new game-log moderation entries and post their review
@@ -1019,9 +1034,17 @@ class FRABot(commands.Bot):
         lines = await self.sanction_service.sweep()
         lines += await self.member_desk.sweep()
         if lines:
-            await self.notify_admin(
-                "⚖️ **Sanctions**\n" + "\n".join(lines)[:1800]
-            )
+            await self.notify_report("⚖️ **Sanctions**", lines)
+
+    @staticmethod
+    def _summary_lines(summary: dict) -> list[str]:
+        """A sync summary's lines; an ``error`` stopped the whole sync and
+        needs an admin."""
+        error = summary.get("error")
+        return [
+            ActionLine(line, key=f"summary:{line}") if line == error else line
+            for line in summary["lines"]
+        ]
 
     def _guarded(self, func, name: str):
         """Wrap a sync job so scheduler jobs log-and-continue on errors,
@@ -1050,15 +1073,45 @@ class FRABot(commands.Bot):
                 self.presence.mark_running(name)
                 try:
                     await func()
+                    self._job_failures.pop(name, None)
                 except CircuitOpenError as exc:
                     log.warning("Job %s skipped: %s", name, exc)
                 except MissionChiefError as exc:
-                    log.error("Job %s failed: %s", name, exc)
-                    await self.notify_admin(f"⚠️ Sync job **{name}** failed: {exc}")
+                    log.error("Job %s failed: %s", name, exc, extra=NO_ALERT)
+                    await self._report_job_failure(name, exc)
                 finally:
                     self.presence.mark_done(name)
 
         return runner
+
+    async def _report_job_failure(self, name: str, exc: Exception) -> None:
+        """One failed run is retried by itself and only goes to the admin
+        log. A job that keeps failing needs an admin — unless MissionChief
+        itself is down, which has its own notice."""
+        from .mc.errors import LoginError
+
+        failures = self._job_failures.get(name, 0) + 1
+        self._job_failures[name] = failures
+        text = f"⚠️ Sync job **{name}** failed: {exc}"
+        if (
+            failures < JOB_FAILURES_BEFORE_ALERT
+            or self.mc.health.outage_seconds() > 0
+        ):
+            await self.notify_admin(text)
+            return
+        # A broken login fails every job: that is one problem, not twenty.
+        key = "job:login" if isinstance(exc, LoginError) else f"job:{name}"
+        await self.notify_action(f"{text} ({failures}x in a row)", key=key)
+
+    async def _flush_error_alerts(self) -> None:
+        """Post the collected ERROR log records (discord.error_alerts)."""
+        found = self.error_alerts.drain()
+        if not getattr(self.cfg.discord, "error_alerts", True):
+            return
+        await self.notify_report(
+            "🛠️ **Something went wrong in the bot** (details in the log file)",
+            [ActionLine(f"• {text}", key=key) for key, text in found],
+        )
 
     def job_lock(self, name: str) -> asyncio.Lock:
         """The shared lock for a job, so scheduled and manual runs of the
@@ -1092,7 +1145,7 @@ class FRABot(commands.Bot):
                     "Stale-sweep released %d request(s) stuck in processing (>%dm)",
                     n, STALE_PROCESSING_MINUTES,
                 )
-                await self.notify_admin(
+                await self.notify_action(
                     f"🧹 Released {n} request(s) stuck in processing for over "
                     f"{STALE_PROCESSING_MINUTES} min — please verify nothing "
                     "half-ran on MissionChief."
@@ -1116,6 +1169,76 @@ class FRABot(commands.Bot):
             await channel.send(message[:1900])
         except discord.HTTPException as exc:
             log.warning("Could not post to admin channel: %s", exc)
+
+    async def notify_action(
+        self, message: str, *, key: str | None = None
+    ) -> bool:
+        """Tell the admins about something THEY have to do.
+
+        With *key*, the same problem is repeated at most once per
+        ``REPEAT_HOURS``. Falls back to the admin log when the channel is
+        missing or refuses the message; returns whether it was posted."""
+        return await self.notify_report(None, [ActionLine(message, key=key)])
+
+    async def notify_report(self, title: str | None, lines: list[str]) -> bool:
+        """Post report lines: every :class:`ActionLine` to the admin-action
+        channel, the rest to the admin log. Returns False when an action
+        line could not be posted anywhere."""
+        head = f"{title}\n" if title else ""
+        rest = [ln for ln in lines if not isinstance(ln, ActionLine)]
+        if rest:
+            await self.notify_admin(head + "\n".join(rest)[:1800])
+        due = [
+            ln for ln in lines
+            if isinstance(ln, ActionLine) and await self._action_due(ln.key)
+        ]
+        if not due:
+            return True
+        # Never cut off: a dropped line is an action nobody takes.
+        for text in admin_alerts.chunks(due):
+            if not await self._send_action(head + text):
+                return False
+        for line in due:
+            await self._action_sent(line.key)
+        return True
+
+    async def _send_action(self, text: str) -> bool:
+        channels = [
+            self.channel_for("admin_actions"), self.channel_for("admin_log"),
+        ]
+        for channel in channels:
+            if channel is None:
+                continue
+            try:
+                await channel.send(
+                    text[:2000],
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                return True
+            except discord.HTTPException as exc:
+                log.warning("Could not post an admin action: %s", exc)
+        log.error("Admin action not posted anywhere: %s", text, extra=NO_ALERT)
+        return False
+
+    @staticmethod
+    def _action_key(key: str) -> str:
+        return "action_notice:" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+    async def _action_due(self, key: str | None) -> bool:
+        if key is None:
+            return True
+        last = await StateRepo(self.db).get(self._action_key(key))
+        if not last:
+            return True
+        age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(last)
+        return age >= dt.timedelta(hours=admin_alerts.REPEAT_HOURS)
+
+    async def _action_sent(self, key: str | None) -> None:
+        if key is not None:
+            await StateRepo(self.db).set(
+                self._action_key(key),
+                dt.datetime.now(dt.timezone.utc).isoformat(),
+            )
 
     async def _mc_id_is_admin(self, mc_user_id: int | None) -> bool:
         """Is this MissionChief account an alliance admin on Discord?
@@ -1163,6 +1286,7 @@ class FRABot(commands.Bot):
 
     async def close(self) -> None:
         log.info("Shutting down…")
+        logging.getLogger().removeHandler(self.error_alerts)
         self.loop_watchdog.stop()
         if getattr(self, "web", None) is not None:
             await self.web.stop()

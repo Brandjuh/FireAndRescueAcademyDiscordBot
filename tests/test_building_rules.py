@@ -682,7 +682,7 @@ async def test_a_built_request_refuses_to_build_again(db):
     async def _notify(text):
         alerts.append(text)
 
-    svc.notify_admin = _notify
+    svc.notify_action = _notify
 
     built = 0
 

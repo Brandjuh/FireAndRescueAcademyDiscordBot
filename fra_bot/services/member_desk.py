@@ -21,6 +21,7 @@ import logging
 from dataclasses import dataclass
 
 from ..config import Config
+from ..core.admin_alerts import ActionLine
 from ..db.database import Database, utcnow_iso
 from ..db.repos import LinksRepo, MembersRepo, SanctionsRepo, StateRepo
 from ..mc.kick import kick_alliance_member
@@ -469,10 +470,10 @@ class MemberDeskService:
                 sanction_id, revoked_by="FRA Bot",
                 detail="did not stick — member still in the alliance",
             )
-            lines.append(
+            lines.append(ActionLine(
                 f"⚠️ **{row['mc_username']}** is still in the alliance "
                 f"{removed_h:.1f}h after their {row['sanction_type'].lower()} "
                 f"— sanction #{sanction_id} was revoked. Check the bot "
                 "account's alliance rights."
-            )
+            ))
         return lines

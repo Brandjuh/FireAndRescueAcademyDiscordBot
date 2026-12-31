@@ -36,6 +36,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from ..core.admin_alerts import action_channel
 from ..db.repos import MissionsRepo
 from ..mc.parsers.events import EVENT_TYPES, resolve_event_type
 from ..mc.parsers.mission_spec import PRESET_TYPE_IDS, MissionSpec, MissionSpecError
@@ -660,12 +661,17 @@ class MissionsCog(commands.Cog):
         mode = getattr(self.bot.cfg.automation.mission, "announce", "off")
         admin_channel = self.bot.channel_for("admin_log")
         for row in await self.repo.pending_announcements():
-            if mode == "off":
+            # A failed mission always reaches the admins: with announcements
+            # off nobody would know it never started.
+            failed = row["status"] == "failed"
+            if mode == "off" and not failed:
                 await self.repo.mark_posted(row["id"])
                 continue
             channel = None
             if mode == "request" and row["channel_id"]:
                 channel = self.bot.get_channel(int(row["channel_id"]))
+            if failed:
+                channel = action_channel(self.bot)
             channel = channel or admin_channel
             if channel is None:
                 # Nowhere to post it; mark posted so it can't wedge the queue.
