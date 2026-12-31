@@ -56,6 +56,7 @@ class Standing:
     donation: int = 0                # open donation (tax) warnings
     total: int = 0
     latest: str | None = None
+    ban: str | None = None           # the open ban, if any
 
 
 @dataclass
@@ -210,6 +211,15 @@ class MemberDeskService:
         out = Standing(total=len(rows))
         for row in rows:
             status = effective_status(row)
+            if (
+                row["sanction_type"] == "Ban" and out.ban is None
+                and status in ("active", "unverified")
+            ):
+                out.ban = (
+                    f"Banned on {row['created_at'][:10]} (#{row['id']}"
+                    + (", from the game log, not verified yet)"
+                       if status == "unverified" else ")")
+                )
             if row["sanction_type"] == VERBAL_WARNING:
                 out.verbal += status == "active"
             elif self.repo._is_countable(row):

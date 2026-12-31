@@ -422,3 +422,60 @@ async def test_every_tab_renders_and_outsiders_are_refused(db):
     inter = _inter(bot)
     await cog.dossier.callback(cog, inter, "fire")
     assert isinstance(inter.shown["view"], ui.PickView)
+
+
+async def test_unverified_game_ban_shows_on_the_dossier(db):
+    desk = _desk(db)
+    bot = _bot(db, desk)
+    cog = ui.MemberDeskCog(bot)
+    person = await _one(desk, "GoneGuy")
+    await desk.repo.add(
+        mc_user_id=44, mc_username="GoneGuy", discord_user_id=None,
+        admin_discord_id=0, admin_name="MissionChief log: Roel",
+        sanction_type="Ban", reason="Not allowed to apply for the alliance",
+        status="unverified", source="game_log",
+        created_at="2026-12-30T10:00:00+00:00")
+    for tab in ("overview", "sanctions"):
+        inter = _inter(bot)
+        await cog.show(inter, person, tab=tab)
+        embed = inter.shown["embed"]
+        text = (embed.description or "") + "".join(f.value for f in embed.fields)
+        assert "Banned on 2026-12-30" in text and "not verified yet" in text
+    inter = _inter(bot)
+    await cog.show(inter, person, tab="history")
+    assert "Ban (unverified)" in inter.shown["embed"].description
+
+
+async def test_unlink_is_admin_only_confirmed_and_drops_the_role(db):
+    from fra_bot.cogs.membersync import MemberSyncCog
+    from fra_bot.db.repos import LinksRepo
+
+    desk = _desk(db)
+    bot = _bot(db, desk)
+    role, taken = NS(id=5), []
+
+    async def remove_roles(r, *, reason):
+        taken.append(r)
+
+    member = NS(id=900000000000000042, roles=[role], remove_roles=remove_roles)
+    sync = MemberSyncCog.__new__(MemberSyncCog)
+    sync.bot, sync.service = bot, NS(links=LinksRepo(db))
+    sync._guild = lambda: NS(get_member=lambda i: member)
+    sync._role = lambda guild: role
+    bot.get_cog = lambda name: sync if name == "MemberSyncCog" else None
+    cog = ui.MemberDeskCog(bot)
+    person = await _one(desk, "42")
+    label = "Unlink Discord (admin)"
+
+    inter = _inter(bot)
+    await cog.show(inter, person)
+    view = inter.shown["view"]
+    denied = await _press(view, label, bot, admin=False)
+    assert "Only admins" in denied.shown["content"]
+    asked = await _press(view, label, bot)
+    assert (await desk.refresh(person)).discord_id and taken == []
+    done = await _press(asked.shown["view"], "Yes, unlink", bot)
+    assert (await desk.refresh(person)).discord_id is None
+    assert taken == [role] and "Unlinked" in done.shown["content"]
+    assert label not in [
+        getattr(c, "label", "") for c in done.shown["view"].children]

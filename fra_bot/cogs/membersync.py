@@ -471,17 +471,29 @@ class MemberSyncCog(commands.Cog):
             )
         )
 
+    async def remove_link(self, discord_id: int, *, by: str) -> tuple[bool, bool]:
+        """Delete the link and take the verified role off. Returns
+        (there was a link, the role is gone). Shared by `!unlink` and
+        `/dossier`."""
+        removed = await self.service.links.delete(discord_id)
+        guild = self._guild()
+        member = guild.get_member(discord_id) if guild is not None else None
+        role = self._role(guild)
+        if member is None or role is None or role not in member.roles:
+            return removed, True
+        try:
+            await member.remove_roles(role, reason=f"MemberSync unlink by {by}")
+        except discord.HTTPException as exc:
+            log.warning("membersync: could not remove role from %s: %s",
+                        member, exc)
+            return removed, False
+        return removed, True
+
     @commands.command(name="unlink")
     @is_fra_admin()
     async def unlink(self, ctx: commands.Context, member: discord.Member) -> None:
         """Remove a member's MC link and the verified role."""
-        removed = await self.service.links.delete(member.id)
-        role = self._role(ctx.guild)
-        if role is not None and role in member.roles:
-            try:
-                await member.remove_roles(role, reason=f"MemberSync unlink by {ctx.author}")
-            except discord.HTTPException:
-                pass
+        removed, _ = await self.remove_link(member.id, by=str(ctx.author))
         await ctx.send(
             f"{'✅ Unlinked' if removed else 'ℹ️ No link found for'} {member.mention}."
         )

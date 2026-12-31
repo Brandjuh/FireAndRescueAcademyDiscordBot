@@ -42,7 +42,7 @@ async def _log_row(db, *, action_key, affected_name="Slacker",
         "action_key, description, executed_name, executed_mc_id, "
         "affected_name, affected_type, affected_mc_id, scraped_at) "
         "VALUES (?, 't', ?, ?, ?, ?, ?, ?, 'user', ?, ?)",
-        (f"sig-{action_key}-{affected_mc_id}-{utcnow_iso()}",
+        (f"sig-{action_key}-{affected_mc_id}-{event_at}-{utcnow_iso()}",
          event_at or utcnow_iso(), action_key, description,
          executed_name, executed_mc_id, affected_name, affected_mc_id,
          utcnow_iso()),
@@ -222,3 +222,82 @@ async def test_own_tax_kick_without_profile_link_is_skipped(db):
     result = await svc.scan()
     assert result["created"] == []
     assert result["skipped_own"] == 1
+
+
+# -- bans: "not allowed to apply" -------------------------------------------
+
+async def _ban_log(db, key="not_allowed_to_apply", *, at, mc=77, name="Leaver"):
+    return await _log_row(db, action_key=key, affected_name=name,
+                          affected_mc_id=mc, event_at=at,
+                          description="x apply for the alliance")
+
+
+async def _bans(db, mc=77):
+    return [(r["status"], r["created_at"], r["source"])
+            for r in await SanctionsRepo(db).for_member(mc_user_id=mc)
+            if r["sanction_type"] == "Ban"]
+
+
+async def test_game_ban_is_logged_unverified_and_lifted_again(db):
+    svc = SanctionReviewService(_cfg(), db)
+    await svc.scan()
+    at = "2026-12-30T10:00:00+00:00"
+    await _ban_log(db, at=at)
+    assert len((await svc.scan())["created"]) == 1
+    assert await _bans(db) == [("unverified", at, "game_log")]
+    # The same ban again does not pile up, however much later.
+    await _ban_log(db, at="2026-12-31T10:00:00+00:00")
+    assert (await svc.scan())["created"] == []
+    await _ban_log(db, "allowed_to_apply", at="2026-12-31T11:00:00+00:00")
+    await svc.scan()
+    assert [b[0] for b in await _bans(db)] == ["dismissed"]
+
+
+async def test_lifting_revokes_a_verified_game_ban_but_not_a_bot_ban(db):
+    svc = SanctionReviewService(_cfg(), db)
+    await svc.scan()
+    await _ban_log(db, at="2026-12-30T10:00:00+00:00")
+    created = (await svc.scan())["created"]
+    repo = SanctionsRepo(db)
+    await repo.resolve_review(created[0]["sanction_id"], confirm=True, by="Boss")
+    own = await repo.add(
+        mc_user_id=78, mc_username="Other", discord_user_id=None,
+        admin_discord_id=1, admin_name="Boss", sanction_type="Ban",
+        reason="x", source="dossier", created_at="2026-12-30T10:00:00+00:00")
+    for mc, name in ((77, "Leaver"), (78, "Other")):
+        await _ban_log(db, "allowed_to_apply", mc=mc, name=name,
+                       at="2026-12-31T11:00:00+00:00")
+    await svc.scan()
+    assert [b[0] for b in await _bans(db)] == ["revoked"]
+    assert (await repo.get(own))["status"] == "active"
+
+
+async def test_bans_already_behind_the_checkpoint_are_picked_up_once(db):
+    svc = SanctionReviewService(_cfg(), db)
+    # Stored newest first, like a history page: 78 was let back in.
+    await _ban_log(db, "allowed_to_apply", mc=78, name="Back",
+                   at="2026-11-02T10:00:00+00:00")
+    await _ban_log(db, mc=78, name="Back", at="2026-11-01T10:00:00+00:00")
+    await _ban_log(db, at="2026-12-01T10:00:00+00:00")
+    kick = await _log_row(db, action_key="kicked_from_alliance")
+    await svc.state.set(CHECKPOINT_KEY, str(kick))   # the live bot today
+    result = await svc.scan()
+    assert [c["name"] for c in result["created"]] == ["Leaver"]
+    assert await _bans(db, 78) == []
+    assert (await svc.scan())["created"] == []
+
+
+async def test_second_chat_ban_from_the_game_is_not_taken_for_our_own(db):
+    svc = SanctionReviewService(_cfg(), db)
+    await svc.scan()
+    await _log_row(db, action_key="chat_ban_set")
+    first = (await svc.scan())["created"]
+    await db.execute(
+        "UPDATE sanctions SET created_at = ? WHERE id = ?",
+        ((dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=10))
+         .isoformat(timespec="seconds"), first[0]["sanction_id"]))
+    await _log_row(db, action_key="chat_ban_set", description="again",
+                   event_at=(dt.datetime.now(dt.timezone.utc)
+                             + dt.timedelta(seconds=2))
+                   .isoformat(timespec="seconds"), executed_name="Second")
+    assert len((await svc.scan())["created"]) == 1

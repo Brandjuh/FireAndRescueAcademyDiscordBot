@@ -17,6 +17,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from ..services.dossier import Dossier, DossierService
+from ..services.sanction_rules import effective_status
 from .admin import is_fra_admin_ctx
 
 log = logging.getLogger(__name__)
@@ -229,7 +230,10 @@ class MemberBrowseView(discord.ui.View):
         lines = [
             f"`#{r['id']}` {r['created_at'][:10]} — {r['sanction_type']} — "
             f"{r['reason'][:60]}"
-            + (" *(revoked)*" if r["status"] != "active" else "")
+            + (
+                f" *({effective_status(r)})*"
+                if effective_status(r) != "active" else ""
+            )
             for r in rows
         ] or ["*No sanctions on record.*"]
         embed = discord.Embed(

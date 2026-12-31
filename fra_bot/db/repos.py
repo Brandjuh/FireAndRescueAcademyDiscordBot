@@ -2689,8 +2689,10 @@ class SanctionsRepo:
         sanction_type: str, reason: str, notes: str | None = None,
         status: str = "active", reason_category: str | None = None,
         source: str = "manual", expires_at: str | None = None,
+        created_at: str | None = None,
     ) -> int:
-        """``status='unverified'`` marks a game-log import awaiting a human
+        """``created_at`` backdates a record to when it really happened.
+        ``status='unverified'`` marks a game-log import awaiting a human
         Confirm/Dismiss (the reference bot's review flow)."""
         sanction_id = await self._db.execute_returning_id(
             """
@@ -2701,8 +2703,8 @@ class SanctionsRepo:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (mc_user_id, mc_username, discord_user_id, admin_discord_id,
-             admin_name, sanction_type, reason, notes, status, utcnow_iso(),
-             reason_category, source, expires_at),
+             admin_name, sanction_type, reason, notes, status,
+             created_at or utcnow_iso(), reason_category, source, expires_at),
         )
         await self.add_history(
             sanction_id, action="created", actor=admin_name,
