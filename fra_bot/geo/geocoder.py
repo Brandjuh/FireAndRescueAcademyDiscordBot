@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import aiohttp
 
 from ..db.repos import StateRepo
+from . import place_input
 from .maps_links import (
     MapsLocation,
     extract_location_from_html,
@@ -85,6 +86,9 @@ class GeocodeResult:
     # The OSM feature type at the location (e.g. "hospital", "prison",
     # "clinic") — the authoritative signal for classifying the place.
     place_type: str | None = None
+    # False when this is the bot's best guess (a search link, a route, a
+    # typed name) and a human should confirm it before credits are spent.
+    exact: bool = True
 
 
 class Geocoder:
@@ -201,6 +205,155 @@ class Geocoder:
                 return str(resp.url), body
         except aiohttp.ClientError as exc:
             raise GeocodeError(f"Could not expand short link {url}: {exc}") from exc
+
+    # ------------------------------------------------------------------
+    # Building requests: broad input, strict about what counts as exact
+    # ------------------------------------------------------------------
+
+    async def resolve_place(self, text: str) -> GeocodeResult:
+        """A map link, coordinates or a typed name → a location.
+
+        ``result.exact`` tells whether the member pointed at this very
+        place. A guess never carries the member's own words as
+        ``place_text``: "mercy hospital" in a search box says nothing about
+        what stands at the spot the lookup returned."""
+        await self.start()
+        link = place_input.find_place_link(text)
+        if link is None:
+            coords = place_input.parse_coordinates(text)
+            if coords:
+                return await self._at_coordinates(
+                    place_input.PlaceInput(*coords, exact=True)
+                )
+            name = place_input.typed_place_name(text)
+            if name is None:
+                raise GeocodeError(f"no place found in {text[:200]!r}")
+            return await self._find_by_name(name)
+
+        place = place_input.parse_place_url(link)
+        body, url, listing = None, link, False
+        if place_input.needs_opening(link):
+            # Shared from a maps app, or a ?cid= listing: one chosen place.
+            listing = place_input.is_google_maps_share(link)
+            url, body = await self._open_map_link(link)
+            place = place_input.parse_place_url(url)
+        if not place.has_coordinates and body and (
+            place.exact or place_input.is_listing_page(url)
+        ):
+            pin = place_input.pin_from_html(body)
+            if pin:
+                place = place_input.PlaceInput(*pin, place.place_text, exact=True)
+        if place.has_coordinates:
+            return await self._at_coordinates(place)
+        if place.place_text:
+            if place.exact or (listing and not place_input.is_search_page(url)):
+                return await self._find_listing(place.place_text)
+            return await self._find_by_name(place.place_text, near=place.near)
+        raise GeocodeError(f"no place found in {link} (opened as {url})")
+
+    async def _at_coordinates(self, place) -> GeocodeResult:
+        address = place_type = None
+        try:
+            address, place_type = await self.reverse(place.latitude, place.longitude)
+        except GeocodeError as exc:
+            log.warning("Reverse geocode failed for %.5f,%.5f: %s",
+                        place.latitude, place.longitude, exc)
+        return GeocodeResult(
+            latitude=place.latitude, longitude=place.longitude,
+            address=address or place.place_text, source="url",
+            place_text=place.place_text, place_type=place_type,
+            exact=place.exact,
+        )
+
+    async def _find_listing(self, name: str) -> GeocodeResult:
+        """The one place a member shared, known only by name and address."""
+        for query in dict.fromkeys((name, _simplify_query(name))):
+            hits = await self._lookup(query)
+            if hits:
+                # The full name + address matched: the name is trustworthy.
+                return self._hit(hits, exact=True, place_text=name)
+        for query in place_input.place_queries(name):
+            hits = await self._lookup(query)
+            if hits:
+                return self._hit(hits, exact=True)
+        raise GeocodeError(f"Nominatim found nothing for {name!r}")
+
+    async def _find_by_name(
+        self, name: str, near: tuple[float, float] | None = None
+    ) -> GeocodeResult:
+        queries = [name, _simplify_query(name), _NEAR_RE.sub(", ", name)]
+        queries += place_input.place_queries(name)
+        for query in dict.fromkeys(q for q in queries if q):
+            hits = await self._lookup(query, near=near)
+            if hits:
+                return self._hit(hits, exact=False)
+        raise GeocodeError(f"Nominatim found nothing for {name!r}")
+
+    async def _lookup(
+        self, query: str, near: tuple[float, float] | None = None
+    ) -> list[dict]:
+        params = {"q": query, "format": "jsonv2", "limit": "5"}
+        if near is not None:
+            lat, lng = near
+            box = {
+                "viewbox": f"{lng - 0.5:.4f},{lat + 0.5:.4f},"
+                           f"{lng + 0.5:.4f},{lat - 0.5:.4f}",
+                "bounded": "1",
+            }
+            hits = await self._nominatim("/search", {**params, **box})
+            if hits:
+                return hits
+        return await self._nominatim("/search", params) or []
+
+    @staticmethod
+    def _hit(hits: list[dict], *, exact: bool, place_text: str | None = None
+             ) -> GeocodeResult:
+        """The first hospital/prison among the hits, else the first hit."""
+        hit = next(
+            (h for h in hits if h.get("type") in ("hospital", "prison", "jail")),
+            hits[0],
+        )
+        return GeocodeResult(
+            latitude=float(hit["lat"]), longitude=float(hit["lon"]),
+            address=hit.get("display_name"), source="nominatim_search",
+            place_text=place_text, place_type=hit.get("type"), exact=exact,
+        )
+
+    async def _open_map_link(self, url: str) -> tuple[str, str | None]:
+        """Follow a link hop by hop, but only between Google's and Apple's
+        own hosts: a share link can point anywhere, and this bot runs
+        inside a home network."""
+        assert self._session is not None
+        try:
+            for _ in range(8):
+                if not place_input.is_map_host(
+                    (urllib.parse.urlparse(url).hostname or "").lower()
+                ):
+                    return url, None
+                async with self._session.get(
+                    url, allow_redirects=False,
+                    headers={"User-Agent": self._BROWSER_UA},
+                ) as resp:
+                    target = resp.headers.get("Location")
+                    if resp.status in (301, 302, 303, 307, 308) and target:
+                        url = urllib.parse.urljoin(url, target)
+                        if place_input.parse_place_url(url).has_coordinates:
+                            return url, None
+                        continue
+                    if resp.status >= 500 or resp.status == 429:
+                        raise GeocodeError(
+                            f"{url} answered HTTP {resp.status}",
+                            status=resp.status, transient=True,
+                        )
+                    body = None
+                    if "text/html" in (resp.headers.get("Content-Type") or ""):
+                        body = (await resp.text(errors="replace"))[:2_000_000]
+                    return url, body
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise GeocodeError(
+                f"Could not open {url}: {exc}", transient=True
+            ) from exc
+        raise GeocodeError(f"{url} keeps redirecting")
 
     # ------------------------------------------------------------------
     # Nominatim

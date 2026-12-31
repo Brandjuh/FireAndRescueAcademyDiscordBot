@@ -1,6 +1,6 @@
 """Hospital / prison building from board requests (thread 6165).
 
-Flow per new post: find a Google Maps link → geocode to coordinates +
+Flow per new post: find a map link or coordinates → geocode to coordinates +
 address → detect hospital vs prison from the address → check the LIVE
 alliance funds floor → build via browser emulation → reply.
 
@@ -22,6 +22,7 @@ import logging
 import math
 import random
 import re
+import unicodedata
 from dataclasses import replace
 from zoneinfo import ZoneInfo
 
@@ -31,7 +32,7 @@ from ..config import Config
 from ..core.admin_alerts import NO_ALERT, ActionLine
 from ..db.database import Database, utcnow_iso
 from ..geo.geocoder import GeocodeError, Geocoder
-from ..geo.maps_links import find_maps_links
+from ..geo.place_input import find_place_input
 from ..geo.overpass import (
     OverpassClient,
     OverpassError,
@@ -108,6 +109,18 @@ _HOSPITAL_TERMS = ("hospital", "hospitalier", "hopital", "medical center",
 _PRISON_TERMS = ("prison", "jail", "correctional", "penitentiary",
                  "detention", "remand", "gevangenis")
 
+# Whole words only, matched on the accent-less text: "Krankenhausstrasse"
+# is a street next door, not the hospital. The prefix keeps German compounds
+# ("Universitaetskrankenhaus") working.
+_HOSPITAL_WORDS_RE = re.compile(
+    r"\b(?:\w*krankenhaus|\w*klinikum|ospedale|szpital|sykehus|\w*sjukhus|"
+    r"sygehus|\w*sairaala|nemocnice|nemocnica|bolnica|spitalul)\b"
+)
+_PRISON_WORDS_RE = re.compile(
+    r"\b(?:justizvollzugsanstalt|gefangnis|prision|carcel|carcere|"
+    r"casa circondariale|maison d.arret|centro penitenciario|penitenciaria|penitentiaire)\b"
+)
+
 # Look-alikes that must NOT be built (unless the OSM tag confirms the type).
 _HOSPITAL_REJECT = ("clinic", "clinique", "kliniek", "doctor", "physician",
                     "pharmacy", "apotheek", "urgent care", "medical office",
@@ -122,6 +135,12 @@ _INACTIVE_TERMS = ("museum", "memorial", "historic", "former ", "abandoned",
 
 def _has_any(text: str, terms) -> bool:
     return any(term in text for term in terms)
+
+
+def _plain(text: str) -> str:
+    """Lower case without accents: "Hôpital" → "hopital"."""
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
 #: Board override: an admin post carrying this word AND a building type
@@ -170,8 +189,11 @@ def detect_building_type(
 
     hospital_osm = osm in _HOSPITAL_OSM_TYPES
     prison_osm = osm in _PRISON_OSM_TYPES
-    hospital_score = (3 if hospital_osm else 0) + (2 if _has_any(text, _HOSPITAL_TERMS) else 0)
-    prison_score = (3 if prison_osm else 0) + (2 if _has_any(text, _PRISON_TERMS) else 0)
+    plain = _plain(text)
+    hospital_named = _has_any(plain, _HOSPITAL_TERMS) or _HOSPITAL_WORDS_RE.search(plain)
+    prison_named = _has_any(plain, _PRISON_TERMS) or _PRISON_WORDS_RE.search(plain)
+    hospital_score = (3 if hospital_osm else 0) + (2 if hospital_named else 0)
+    prison_score = (3 if prison_osm else 0) + (2 if prison_named else 0)
 
     # A look-alike name kills the score unless the OSM tag confirms the type.
     if _has_any(text, _HOSPITAL_REJECT) and not hospital_osm:
@@ -357,14 +379,28 @@ def _reply_received(
 
 
 def _reply_error(requester: str | None, reason: str) -> str:
-    """The reference bot's 'could not be processed' reply, verbatim."""
+    """The reference bot's 'could not be processed' reply."""
     return (
         f"Building request could not be processed for {requester or 'member'}.\n\n"
-        f"Reason: {reason}\n\n"
-        "Use one of these formats:\n"
-        "Hospital: <Google Maps link>\n"
-        "Prison: <Google Maps link>"
+        f"Reason: {reason}"
     )
+
+
+#: The one instruction every "that link doesn't work" message ends with.
+SHARE_STEPS = (
+    "Open the hospital or prison in Google Maps or Apple Maps, tap Share, "
+    "then Copy link"
+)
+NO_PLACE_TEXT = "I can't find a place in that link."
+NOT_EXACT_TEXT = (
+    "That link shows search results or a route, not one place."
+)
+
+#: A post that is only a thank-you gets no "I could not find..." answer.
+_THANKS_RE = re.compile(
+    r"\W*(?:(?:ok|okay|thanks?|thank you|thx|ty|cheers|great|perfect|awesome|"
+    r"nice|much|so|very|appreciated|all|everyone|guys)\W*)+", re.IGNORECASE
+)
 
 
 #: Shown wherever a member sees the building name the bot picked: the name
@@ -406,10 +442,18 @@ def _building_guide(min_funds: int, min_rate: float = 0.0) -> str:
         "Academy bot.",
         "",
         "[b]How to request[/b]",
-        "- Post a Google Maps link to a REAL hospital or prison, on its "
-        "own line.",
-        "- I work out which it is from the pin and build it for the "
-        "alliance.",
+        "1. Open Google Maps or Apple Maps.",
+        "2. Search for a REAL hospital or prison and tap it, so you see its "
+        "name and address.",
+        "3. Tap Share, then Copy link.",
+        "4. Paste the link in a new post in this topic. One link per post.",
+        "",
+        "[b]Good[/b]: a link to one hospital or prison.",
+        "[b]Not good[/b]: a list of search results, or a route.",
+        "",
+        "The bot answers your post and builds it for the alliance.",
+        "",
+        "[b]Rules[/b]",
         "- Only hospitals and prisons are built automatically; clinics, "
         "doctors, police stations, courthouses and museums are refused.",
         f"- Nothing is built while alliance funds are below {min_funds:,} "
@@ -422,7 +466,6 @@ def _building_guide(min_funds: int, min_rate: float = 0.0) -> str:
              "Alliance Funds > donation percentage."]
             if min_rate > 0 else []
         ),
-        "- One link per post.",
         "- Requests are built first in, first out: see the BUILDING QUEUE "
         "post in this topic for the current order.",
         "- Posts in this topic are removed automatically after 12 hours.",
@@ -534,10 +577,10 @@ class BuildingsService(BoardRequestService):
         return await resolve_building_type(location, self._overpass)
 
     async def parse_request(self, post: BoardPost) -> dict | None:
-        links = find_maps_links(post.content)
-        if not links:
+        link = find_place_input(post.content)
+        if not link:
             return None  # no location shared
-        data = {"link": links[0]}
+        data = {"link": link}
         forced = forced_type_from_post(post.content)
         if forced is not None:
             # Only RECORDED here — whether it is honoured depends on the
@@ -546,6 +589,23 @@ class BuildingsService(BoardRequestService):
             # Discord context).
             data["forced_type"] = forced
         return self.request_data(post, data)
+
+    async def _on_unmatched_post(self, post: BoardPost) -> None:
+        """Answer a member post without a usable link: it used to vanish
+        after 12 hours without a word."""
+        text = post.content or ""
+        if not re.search(r"[^\W\d_]", text) and not re.search(r"\d", text):
+            return  # emoji/punctuation only
+        if _THANKS_RE.fullmatch(text):
+            return
+        check = getattr(self, "is_admin_mc_id", None)
+        if check is not None and await check(post.author_mc_id):
+            return  # admins leave notes here
+        await self.reply(
+            f"No building request found for {post.author_name or 'member'}.\n\n"
+            "I could not find a hospital or prison in your post. "
+            f"{SHARE_STEPS}, and post that link here."
+        )
 
     async def _forced_type_allowed(self, request: aiosqlite.Row) -> str | None:
         """The admin-forced building type for this request, or None.
@@ -673,16 +733,27 @@ class BuildingsService(BoardRequestService):
                     return
 
             try:
-                location = await self._geocoder.resolve_maps_link(payload.get("link"))
+                location = await self._geocoder.resolve_place(payload.get("link") or "")
             except GeocodeError as exc:
                 await self.requests.set_status(
                     request["id"], "failed", f"geocoding failed: {exc}"
                 )
                 await self.reply_for(request, _reply_error(
                     requester,
-                    "The location could not be resolved to GPS coordinates. "
-                    "Please use a Google Maps place link with a visible "
-                    f"marker. ({exc})",
+                    f"{NO_PLACE_TEXT} {SHARE_STEPS}, and post that link here.",
+                ))
+                return
+            if not location.exact:
+                # Nobody can confirm a guess on the board, and a wrong guess
+                # costs alliance credits.
+                await self.requests.set_status(
+                    request["id"], "skipped",
+                    "refused: the link shows search results or a route, not "
+                    "one place",
+                )
+                await self.reply_for(request, _reply_error(
+                    requester,
+                    f"{NOT_EXACT_TEXT} {SHARE_STEPS}, and post that link here.",
                 ))
                 return
 
@@ -1360,8 +1431,8 @@ class BuildingsService(BoardRequestService):
         from ..geo.geocoder import GeocodeError
 
         try:
-            if find_maps_links(location_text):
-                location = await self._geocoder.resolve_maps_link(location_text)
+            if find_place_input(location_text):
+                location = await self._geocoder.resolve_place(location_text)
             else:
                 location = await self._geocoder.search(location_text)
         except GeocodeError as exc:

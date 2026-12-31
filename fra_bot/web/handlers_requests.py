@@ -293,7 +293,7 @@ async def requests_page(request: web.Request) -> web.Response:
     )
     building_form = (
         "<form method='post' action='/requests/building'>"
-        "<label>Google Maps link (real hospital or prison)</label>"
+        "<label>Google Maps or Apple Maps link (real hospital or prison)</label>"
         "<input name='link' placeholder='https://maps.app.goo.gl/…' required>"
         "<p class='muted'>The pin is resolved and validated by the building "
         "poller at its next pass (~5 min).</p>"
@@ -384,8 +384,8 @@ async def post_building_request(request: web.Request) -> web.Response:
     if payload is None:
         _redirect(
             "/requests",
-            err="That does not look like a Google Maps link — paste the "
-                "share link of a real hospital or prison.",
+            err="That does not look like a Google Maps or Apple Maps "
+                "link — paste the share link of a real hospital or prison.",
         )
     rid = await AutomationRepo(bot.db).create(
         kind="building", thread_id=DISCORD_THREAD, post_id=0,
