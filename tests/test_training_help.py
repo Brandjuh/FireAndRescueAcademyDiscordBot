@@ -294,7 +294,7 @@ async def test_game_answer_is_public_and_links_the_board_topic():
     [text] = service.chat.posts
     assert text.startswith("@Mtycofire ")
     assert "https://www.missionchief.com/alliance_threads/5935" in text
-    # Same person again within the hour: quiet.
+    # Same person again within the cooldown: quiet.
     assert await service.answer_game([_question()]) == 0
     assert len(service.chat.posts) == 1
 
@@ -323,6 +323,19 @@ async def test_game_stays_quiet_when_off_dry_run_or_stale():
 async def test_failed_game_post_does_not_raise():
     service = _service(FakeChat(FetchError("/", 500, "nope")))
     assert await service.answer_game([_question()]) == 0
+
+
+def test_same_person_is_answered_again_after_five_minutes(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(
+        "fra_bot.services.training_help.time.monotonic", lambda: now[0]
+    )
+    service = _service()
+    assert service.claim("discord:5")
+    now[0] += 5 * 60 - 1
+    assert not service.claim("discord:5")
+    now[0] += 1
+    assert service.claim("discord:5")
 
 
 def test_stray_braces_in_a_custom_text_are_harmless():
@@ -508,4 +521,4 @@ async def test_status_names_what_blocks_an_answer():
     assert "!fra set training_help.discord_enabled on" in text
     assert "!fra set chat.enabled on" in text
     assert "nothing is posted in-game" in text
-    assert "next one is possible in 60 min" in text
+    assert "next one is possible in 5 min" in text

@@ -50,8 +50,8 @@ class TrainingHelpCog(commands.Cog):
             return
         person = f"discord:{message.author.id}"
         if not self.help.claim(person):
-            log.info("training help: %s was answered in Discord less than an "
-                     "hour ago", message.author.id)
+            log.info("training help: %s was answered in Discord within the "
+                     "cooldown", message.author.id)
             return
         try:
             await message.reply(
