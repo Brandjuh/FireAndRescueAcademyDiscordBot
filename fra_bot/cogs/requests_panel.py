@@ -7,8 +7,8 @@ A persistent panel gives members two buttons (the ``/training`` and
   toggle a reminder, submit. The request lands in ``automation_requests``
   exactly like a board post would, and the trainings poller opens the class
   at its next pass.
-* **Request a building** — paste a Google Maps link to a real hospital or
-  prison. The pin is checked IMMEDIATELY (location resolves, type is a
+* **Request a building** — paste a Google/Apple Maps link to a real hospital
+  or prison, or type its name and city (the member confirms what was found). The pin is checked IMMEDIATELY (location resolves, type is a
   hospital/prison); a good request queues for the funds-gated build, a bad
   one is rejected on the spot with the reason.
 
@@ -41,13 +41,15 @@ from ..db.repos import (
     StateRepo,
 )
 from ..geo.geocoder import GeocodeError
-from ..geo.maps_links import find_maps_links
+from ..geo.place_input import find_place_input, typed_place_name
 from ..mc.trainings_catalog import DISCIPLINES
 from ..services.board_requests import EXECUTE_KICK_BUDGET_SECONDS
 from ..services.buildings import (
     NAME_HINT,
+    NO_PLACE_TEXT,
     REQUEST_LIMIT_PER_MEMBER,
     REQUEST_LIMIT_WINDOW_HOURS,
+    SHARE_STEPS,
     requests_in_window,
 )
 from ..services.intake import INTAKE_REJECTED_FLAG, contribution_gate
@@ -63,6 +65,7 @@ log = logging.getLogger(__name__)
 
 PANEL_TRAINING_ID = "fra:request:training"
 PANEL_BUILDING_ID = "fra:request:building"
+PANEL_BUILDING_HELP_ID = "fra:request:building_help"
 PANEL_NOTIFY_ID = "fra:request:notifications"
 #: Sentinel thread id marking a request that came from Discord, not a board.
 DISCORD_THREAD = 0
@@ -79,13 +82,32 @@ _OTHER_CHOICE = ("other", "📦 Other")
 _DISCIPLINE_LABEL = dict((*_DISCIPLINE_CHOICES, _OTHER_CHOICE))
 
 
-async def _send(interaction: discord.Interaction, content: str) -> None:
+BUILDING_HELP = (
+    "**🏥 How do I get the link?**\n\n"
+    "**On your phone**\n"
+    "1. Open Google Maps or Apple Maps and search for the hospital or prison.\n"
+    "2. Tap the place, so you see its name and address.\n"
+    "3. Tap **Share**, then **Copy link**.\n"
+    "4. Press **Request a building** and paste the link.\n\n"
+    "**On a computer**\n"
+    "1. Search in Google Maps and click the place.\n"
+    "2. Click **Share**, then **Copy link**, and paste it here.\n\n"
+    "**No link?** Type the name and city, like *Mercy Hospital, Chicago*. "
+    "I'll show you what I found before anything is requested."
+)
+
+
+async def _send(
+    interaction: discord.Interaction, content: str,
+    view: discord.ui.View | None = None,
+) -> None:
     """Ephemeral reply that works whether or not the interaction was
     already acknowledged (deferred)."""
+    extra = {} if view is None else {"view": view}
     if interaction.response.is_done():
-        await interaction.followup.send(content, ephemeral=True)
+        await interaction.followup.send(content, ephemeral=True, **extra)
     else:
-        await interaction.response.send_message(content, ephemeral=True)
+        await interaction.response.send_message(content, ephemeral=True, **extra)
 
 
 class TrainingChooserView(discord.ui.View):
@@ -250,9 +272,9 @@ class TrainingChooserView(discord.ui.View):
 
 class BuildingRequestModal(discord.ui.Modal, title="Request a building"):
     link = discord.ui.TextInput(
-        label="Google Maps link to a REAL hospital/prison",
-        placeholder="https://maps.app.goo.gl/…",
-        max_length=400,
+        label="Maps link, or name and city",
+        placeholder="https://maps.app.goo.gl/…  or  Mercy Hospital, Chicago",
+        max_length=2000,
     )
 
     def __init__(self, cog: "RequestsCog") -> None:
@@ -266,6 +288,53 @@ class BuildingRequestModal(discord.ui.Modal, title="Request a building"):
         except Exception as exc:  # noqa: BLE001 — show the member what broke
             log.exception("building request submit failed")
             await _send(interaction, f"❌ Something went wrong: {exc}")
+
+
+class BuildingConfirmView(discord.ui.View):
+    """"Is this the right place?" — shown when the location is the bot's
+    guess instead of a place the member pointed at."""
+
+    def __init__(
+        self, cog: "RequestsCog", payload: dict, name: str,
+        mc_user_id: int | None,
+    ) -> None:
+        super().__init__(timeout=600)
+        self._cog = cog
+        self._payload = payload
+        self._name = name
+        self._mc_user_id = mc_user_id
+        self._answered = False
+
+    @discord.ui.button(
+        label="Yes, request it", style=discord.ButtonStyle.success, emoji="✅"
+    )
+    async def yes(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self._answered:  # a double tap must not file two requests
+            await _send(interaction, "You already answered this one.")
+            return
+        self._answered = True
+        self.stop()
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await self._cog.confirm_building(
+                interaction, self._payload, self._name, self._mc_user_id
+            )
+        except Exception as exc:  # noqa: BLE001 — show the member what broke
+            log.exception("building confirmation failed")
+            await _send(interaction, f"❌ Something went wrong: {exc}")
+
+    @discord.ui.button(label="No, try again", style=discord.ButtonStyle.secondary)
+    async def no(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self._answered:
+            await _send(interaction, "You already answered this one.")
+            return
+        self._answered = True
+        self.stop()
+        await interaction.response.send_modal(BuildingRequestModal(self._cog))
 
 
 class RequestPanelView(discord.ui.View):
@@ -296,6 +365,17 @@ class RequestPanelView(discord.ui.View):
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         await interaction.response.send_modal(BuildingRequestModal(self._cog))
+
+    @discord.ui.button(
+        label="How do I get the link?",
+        style=discord.ButtonStyle.secondary,
+        emoji="❓",
+        custom_id=PANEL_BUILDING_HELP_ID,
+    )
+    async def building_help(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await _send(interaction, BUILDING_HELP)
 
     @discord.ui.button(
         label="Notifications",
@@ -420,12 +500,13 @@ def training_request_payload(
 def building_request_payload(
     link: str, *, user_id: int, channel_id: int | None
 ) -> dict | None:
-    """Payload for a Discord building request, or None for a non-maps link."""
-    links = find_maps_links(link)
-    if not links:
+    """Payload for a building request, or None without a map link or
+    coordinates (a typed name is only accepted by the Discord flow)."""
+    found = find_place_input(link)
+    if not found:
         return None
     return {
-        "link": links[0],
+        "link": found,
         "discord_user_id": user_id,
         "channel_id": channel_id,
     }
@@ -581,20 +662,27 @@ class RequestsCog(commands.Cog):
         payload = building_request_payload(
             link, user_id=interaction.user.id, channel_id=interaction.channel_id
         )
+        typed = typed_place_name(link) if payload is None else None
+        if typed:
+            payload = {
+                "link": typed,
+                "discord_user_id": interaction.user.id,
+                "channel_id": interaction.channel_id,
+            }
         if payload is None:
             await self._log_rejection(
                 interaction, "building",
                 {
-                    "link_raw": link[:400],
+                    "link_raw": link[:1000],
                     "discord_user_id": interaction.user.id,
                     "channel_id": interaction.channel_id,
                 },
-                "rejected at intake: not a Google Maps link", None,
+                "rejected at intake: no map link, coordinates or name", None,
             )
             await _send(
                 interaction,
-                "❌ Rejected — that doesn't look like a Google Maps link. Copy "
-                "the share link of a real hospital or prison and try again.",
+                f"❌ I can't read that. {SHARE_STEPS}, and paste that link. Or "
+                "type the name and city, like *Mercy Hospital, Chicago*.",
             )
             return
 
@@ -615,30 +703,7 @@ class RequestsCog(commands.Cog):
             )
             return
 
-        # Per-member quota, checked on the member's full identity (MC id,
-        # Discord id, name) so the board channel can't be used to top up.
-        made = await requests_in_window(
-            self.requests,
-            requester_mc_id=verdict.mc_user_id,
-            discord_user_id=interaction.user.id,
-            requester_name=interaction.user.display_name,
-        )
-        if made >= REQUEST_LIMIT_PER_MEMBER:
-            await self._log_rejection(
-                interaction, "building", payload,
-                f"rejected at intake: request limit reached ({made} in the "
-                f"last {REQUEST_LIMIT_WINDOW_HOURS}h, limit "
-                f"{REQUEST_LIMIT_PER_MEMBER})",
-                verdict.mc_user_id,
-            )
-            await _send(
-                interaction,
-                f"❌ Your building request was not submitted — you already "
-                f"made {made} building requests in the last "
-                f"{REQUEST_LIMIT_WINDOW_HOURS} hours. The limit is "
-                f"{REQUEST_LIMIT_PER_MEMBER} per member per "
-                f"{REQUEST_LIMIT_WINDOW_HOURS} hours; please try again later.",
-            )
+        if not await self._building_quota_ok(interaction, payload, verdict.mc_user_id):
             return
 
         # Location + type verdict RIGHT NOW, while the member is looking:
@@ -646,9 +711,18 @@ class RequestsCog(commands.Cog):
         # resolved coordinates travel in the payload, so the executor skips
         # its own geocode pass and goes straight to the funds gate.
         try:
-            location = await self.bot.geocoder.resolve_maps_link(payload["link"])
+            location = await self.bot.geocoder.resolve_place(payload["link"])
         except GeocodeError as exc:
-            if getattr(exc, "transient", False):
+            transient = getattr(exc, "transient", False)
+            if transient and typed:
+                # A name needs the member's own "yes", so it can't be queued.
+                await _send(
+                    interaction,
+                    "⏳ I can't look up names right now. Please try again in a "
+                    "few minutes, or paste a maps link.",
+                )
+                return
+            if transient:
                 # Geocoder hiccup, not the member's fault: queue as-is; the
                 # poller resolves and validates the pin at its next pass.
                 rid = await self.requests.create(
@@ -672,9 +746,12 @@ class RequestsCog(commands.Cog):
             )
             await _send(
                 interaction,
-                "❌ Rejected — the location could not be resolved to GPS "
-                "coordinates. Please use a Google Maps place link with a "
-                f"visible marker. ({exc})",
+                (
+                    f"❌ I can't find **{discord.utils.escape_markdown(typed)}**. "
+                    "Check the spelling and add the city, or paste a maps link."
+                    if typed else
+                    f"❌ {NO_PLACE_TEXT} {SHARE_STEPS}, and paste that one."
+                ),
             )
             return
 
@@ -699,18 +776,81 @@ class RequestsCog(commands.Cog):
             )
             return
 
+        if not location.exact:
+            name = location.address or f"{location.latitude:.5f}, {location.longitude:.5f}"
+            emoji = "🏥" if building_type == "hospital" else "🔒"
+            await _send(
+                interaction,
+                f"{emoji} I found **{name}**.\nIs this the right {building_type}? "
+                f"[See it on the map](https://www.google.com/maps/search/?api=1"
+                f"&query={location.latitude:.6f},{location.longitude:.6f})",
+                view=BuildingConfirmView(self, payload, name, verdict.mc_user_id),
+            )
+            return
+        await self._queue_building(interaction, payload, verdict.mc_user_id)
+
+    async def confirm_building(
+        self, interaction: discord.Interaction, payload: dict, name: str,
+        mc_user_id: int | None,
+    ) -> None:
+        """The member said yes to a guessed place. The quota is checked
+        again: several confirmations can be open at the same time."""
+        if not await self._building_quota_ok(interaction, payload, mc_user_id):
+            return
+        log.info("building place confirmed by %s: %s",
+                 interaction.user.display_name, name)
+        await self._queue_building(interaction, payload, mc_user_id)
+
+    async def _building_quota_ok(
+        self, interaction: discord.Interaction, payload: dict,
+        mc_user_id: int | None,
+    ) -> bool:
+        # Per-member quota, checked on the member's full identity (MC id,
+        # Discord id, name) so the board channel can't be used to top up.
+        made = await requests_in_window(
+            self.requests,
+            requester_mc_id=mc_user_id,
+            discord_user_id=interaction.user.id,
+            requester_name=interaction.user.display_name,
+        )
+        if made >= REQUEST_LIMIT_PER_MEMBER:
+            await self._log_rejection(
+                interaction, "building", payload,
+                f"rejected at intake: request limit reached ({made} in the "
+                f"last {REQUEST_LIMIT_WINDOW_HOURS}h, limit "
+                f"{REQUEST_LIMIT_PER_MEMBER})",
+                mc_user_id,
+            )
+            await _send(
+                interaction,
+                f"❌ Your building request was not submitted — you already "
+                f"made {made} building requests in the last "
+                f"{REQUEST_LIMIT_WINDOW_HOURS} hours. The limit is "
+                f"{REQUEST_LIMIT_PER_MEMBER} per member per "
+                f"{REQUEST_LIMIT_WINDOW_HOURS} hours; please try again later.",
+            )
+            return False
+        return True
+
+    async def _queue_building(
+        self, interaction: discord.Interaction, payload: dict,
+        mc_user_id: int | None,
+    ) -> None:
+        """File the accepted request and tell the member."""
+        building_type = payload["building_type"]
+        address = payload["address"]
         rid = await self.requests.create(
             kind="building", thread_id=DISCORD_THREAD, post_id=interaction.id,
             requester_name=interaction.user.display_name,
-            requester_mc_id=verdict.mc_user_id,
+            requester_mc_id=mc_user_id,
             payload=json.dumps(payload),
         )
         await self.bot.log_member_action(
             action="building_requested",
-            detail=f"{building_type} at {location.address or 'pin'} "
+            detail=f"{building_type} at {address or 'pin'} "
                    f"(request #{rid})",
             discord_user_id=interaction.user.id,
-            mc_user_id=verdict.mc_user_id,
+            mc_user_id=mc_user_id,
             actor_name=interaction.user.display_name,
         )
         notes = []
@@ -722,11 +862,11 @@ class RequestsCog(commands.Cog):
             )
         note = ("\n" + " · ".join(notes)) if notes else ""
         emoji = "🏥" if building_type == "hospital" else "🔒"
-        name = location.address.split(",")[0] if location.address else building_type
+        name = address.split(",")[0] if address else building_type
         await _send(
             interaction,
             f"✅ Request **#{rid}** accepted — {emoji} **{building_type}** "
-            f"“{name}” at {location.latitude:.5f}, {location.longitude:.5f}. "
+            f"“{name}” at {payload['latitude']:.5f}, {payload['longitude']:.5f}. "
             f"Alliance funds are checked next; it builds at the next pass "
             f"(~5 min) or waits until funds allow. You'll get a DM with "
             f"the outcome.\n{NAME_HINT}{note}",
@@ -813,7 +953,7 @@ class RequestsCog(commands.Cog):
 
     @app_commands.command(
         name="building",
-        description="Request a building — Google Maps link to a real hospital or prison",
+        description="Request a building — maps link, or name and city, of a real hospital or prison",
     )
     async def slash_building(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(BuildingRequestModal(self))
@@ -832,10 +972,13 @@ class RequestsCog(commands.Cog):
                 "the whole alliance for 1 hour to join. Optional: a reminder "
                 "when the course should be finished.\n\n"
                 "**🏥 Request a building** (or `/building`)\n"
-                "Paste a Google Maps link to a **real hospital or prison** - "
-                "the pin is checked on the spot and you're told immediately "
-                "whether it's accepted. Clinics, police stations and the like "
-                "are refused.\n\n"
+                "We build **real hospitals and prisons**. Paste a Google Maps "
+                "or Apple Maps link, or type the name and city, like *Mercy "
+                "Hospital, Chicago*. You're told right away whether it's "
+                "accepted.\n"
+                "Not sure how? Press **How do I get the link?**\n"
+                "Clinics, doctors, police stations and courthouses are not "
+                "accepted.\n\n"
                 "_You need a verified account (`!verify`) with enough alliance "
                 "contribution. Accepted requests run within ~5 minutes; results "
                 "are announced in the log channel._\n\n"

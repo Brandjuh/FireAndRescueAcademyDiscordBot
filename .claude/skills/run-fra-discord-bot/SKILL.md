@@ -136,6 +136,12 @@ egress, not a bug. The live deployment self-updates from `main` via
   EXPLAINING trainings. Tune against `tests/chat_samples/training_chat_*.txt`; get
   fresh lines with `!traininghelp scan`, strip names before committing.
 
+- **`@lat,lng` in a Google search or route link is only the map centre**,
+  never the place. Anything that spends credits resolves locations with
+  `geocoder.resolve_place` (`fra_bot/geo/place_input.py`) and checks
+  `result.exact`; a guess needs a human's yes. Events and missions still use
+  `resolve_maps_link`, where a rough area is fine.
+
 - **`log.error` posts to Discord.** Every ERROR record lands in
   `channels.admin_actions` (once a day per problem), so use `log.warning`
   for anything that retries by itself. Report lines a human must act on

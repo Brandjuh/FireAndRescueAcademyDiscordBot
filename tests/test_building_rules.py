@@ -9,6 +9,7 @@ hospital/prison within ~200 m instead of being refused.
 
 import datetime as dt
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +22,7 @@ from fra_bot.geo.overpass import OverpassError
 from fra_bot.services.buildings import (
     REQUEST_LIMIT_PER_MEMBER,
     BuildingsService,
+    detect_building_type,
     requests_in_window,
     resolve_building_type,
 )
@@ -51,7 +53,7 @@ class FakeGeocoder:
     def __init__(self, result=None):
         self.result = result
 
-    async def resolve_maps_link(self, link):
+    async def resolve_place(self, link):
         return self.result
 
 
@@ -927,3 +929,59 @@ async def test_discord_request_queue_gets_no_board_reply_or_pm(db, monkeypatch):
     # The Discord DM is the publisher's job (it reads queue_ahead).
     assert svc.pms == []
     assert json.loads((await repo.get(rid))["payload"])["queue_ahead"] == 0
+
+
+def _post(content, mc_id=42):
+    return SimpleNamespace(post_id=9, author_name="Alice", author_mc_id=mc_id,
+                           raw_timestamp="", content=content)
+
+
+async def test_unmatched_board_post_is_answered_but_thanks_is_not(db):
+    svc = _service(db)
+    sent = []
+
+    async def reply(content):
+        sent.append(content)
+
+    svc.reply = reply
+    for quiet in ("Thanks!", "ok thank you very much :)", "👍"):
+        await svc._on_unmatched_post(_post(quiet))
+    assert sent == []
+    await svc._on_unmatched_post(_post("Mercy Hospital in Chicago please"))
+    assert len(sent) == 1 and "Copy link" in sent[0] and "Alice" in sent[0]
+
+    async def is_admin(mc_id):
+        return True
+
+    svc.is_admin_mc_id = is_admin
+    await svc._on_unmatched_post(_post("Note: prisons next week"))
+    assert len(sent) == 1
+
+
+async def test_board_refuses_a_guessed_location(db):
+    # A search or route link names no single place; nobody can confirm the
+    # guess on the board, so it must never reach the build.
+    guess = replace(_loc("Mercy Hospital, Chicago", place_type="hospital"),
+                    exact=False)
+    svc = _service(db, guess)
+    rid = await svc.requests.create(
+        kind="building", thread_id=777, post_id=5, requester_name="Alice",
+        requester_mc_id=42, payload=json.dumps({"link": "x"}),
+    )
+    await svc.execute_request(await svc.requests.get(rid), announce=True)
+    row = await svc.requests.get(rid)
+    assert row["status"] == "skipped" and "search results" in row["status_detail"]
+    assert "not one place" in svc.replies[0] and "Copy link" in svc.replies[0]
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("Hôpital Edouard Herriot", "hospital"),
+    ("Krankenhaus Nord", "hospital"),
+    ("Universitätsklinikum Bonn", "hospital"),
+    ("Krankenhausstraße 12", None),
+    ("Justizvollzugsanstalt Köln", "prison"),
+    ("Centre pénitentiaire de Lille", "prison"),
+    ("Clínica Dental Sur", None),
+])
+def test_foreign_names(name, expected):
+    assert detect_building_type("12 Rue X", name, "house") == expected

@@ -4,6 +4,7 @@ rows, and the mission chooser's preset/previously-created options."""
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import discord
@@ -69,7 +70,7 @@ class FakeGeocoder:
         self.result = None
         self.error = None
 
-    async def resolve_maps_link(self, link):
+    async def resolve_place(self, link):
         if self.error is not None:
             raise self.error
         return self.result
@@ -416,7 +417,8 @@ async def test_building_intake_rejects_unresolvable_location(db):
         row = (await _all_requests(db))[0]
         assert row["status"] == "skipped"
         assert "geocoding failed" in row["status_detail"]
-        assert "could not be resolved" in interaction.sent[0]
+        assert "can't find a place in that link" in interaction.sent[0]
+        assert "Copy link" in interaction.sent[0]  # says what to do next
     finally:
         cog.cog_unload()
 
@@ -459,11 +461,56 @@ async def test_building_intake_rejects_non_maps_link_and_logs(db):
     cog = _requests_cog(db)
     try:
         interaction = FakeInteraction()
-        await cog.submit_building(interaction, "not a link at all")
+        await cog.submit_building(interaction, "https://www.bing.com/maps?cp=40.7~-74.0")
         row = (await _all_requests(db))[0]
         assert row["status"] == "skipped"
-        assert "not a Google Maps link" in row["status_detail"]
-        assert "Rejected" in interaction.sent[0]
+        assert "no map link" in row["status_detail"]
+        assert "can't read that" in interaction.sent[0]
+    finally:
+        cog.cog_unload()
+
+
+async def test_building_guess_waits_for_the_members_yes(db):
+    await _seed_member(db, 42, "Alice", 10.0, discord_id=100)
+    geocoder = FakeGeocoder()
+    geocoder.result = replace(HOSPITAL, exact=False, place_text=None)
+    cog = _requests_cog(db, geocoder)
+    views = []
+    try:
+        interaction = FakeInteraction()
+
+        async def send(content=None, **kwargs):
+            interaction.sent.append(content)
+            views.append(kwargs.get("view"))
+
+        interaction.response._done = True
+        interaction.followup.send = send
+        await cog.submit_building(interaction, "St Mary Hospital, Grand Rapids")
+        assert "I found **St Mary Hospital, 200 Jefferson" in interaction.sent[0]
+        assert await _all_requests(db) == []  # nothing filed yet
+
+        first, second = FakeInteraction(), FakeInteraction()
+        await views[0].yes.callback(first)
+        await views[0].yes.callback(second)  # double tap
+        rows = await _all_requests(db)
+        assert len(rows) == 1 and rows[0]["status"] == "pending"
+        assert json.loads(rows[0]["payload"])["latitude"] == 42.96
+        assert "accepted" in first.sent[0]
+        assert "already answered" in second.sent[0]
+    finally:
+        cog.cog_unload()
+
+
+async def test_typed_name_is_not_queued_when_lookup_is_down(db):
+    await _seed_member(db, 42, "Alice", 10.0, discord_id=100)
+    geocoder = FakeGeocoder()
+    geocoder.error = GeocodeError("503", transient=True)
+    cog = _requests_cog(db, geocoder)
+    try:
+        interaction = FakeInteraction()
+        await cog.submit_building(interaction, "Mercy Hospital, Chicago")
+        assert await _all_requests(db) == []
+        assert "try again" in interaction.sent[0]
     finally:
         cog.cog_unload()
 
