@@ -92,7 +92,7 @@ class ChatBridgeCog(commands.Cog):
         channel = self._channel()
         fresh = [m for m in messages if m.chat_id > last_seen]
         posted = skipped = 0
-        from_members: list[ChatMessage] = []
+        questions: list[ChatMessage] = []
         missions = None  # chat id -> shared mission; fetched once, lazily
         for message in fresh:
             if await self.chat.is_own_account(message.username):
@@ -100,6 +100,13 @@ class ChatBridgeCog(commands.Cog):
                 # Discord — mirroring it back is always a duplicate, even
                 # when the echo memory has expired.
                 skipped += 1
+                # The owner may also play on this account: a question typed
+                # in the game itself (not relayed, not a bot post) still
+                # deserves the training answer.
+                if not await self.chat.consume_echo(
+                    message.message
+                ) and not message.message.lstrip().startswith("["):
+                    questions.append(message)
             elif await self.chat.consume_echo(message.message):
                 skipped += 1
                 # The author of a message WE relayed is our own account:
@@ -123,13 +130,13 @@ class ChatBridgeCog(commands.Cog):
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
                 posted += 1
-                from_members.append(message)
+                questions.append(message)
             last_seen = max(last_seen, message.chat_id)
             await self.chat.set_last_seen(last_seen)
         # After mirroring: the answer may wait for the game-chat spacing.
         helper = getattr(self.bot, "training_help", None)
-        if helper is not None and from_members:
-            await helper.answer_game(from_members)
+        if helper is not None and questions:
+            await helper.answer_game(questions, from_mission=set(missions or {}))
         return {"seen": len(fresh), "posted": posted, "skipped_echoes": skipped}
 
     async def _chat_missions(self) -> dict:
