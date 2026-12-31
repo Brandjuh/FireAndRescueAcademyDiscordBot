@@ -70,7 +70,7 @@ class LeaverCleanupService:
     async def sweep(self) -> list[str]:
         active = await self.members.active_members()
         if len(active) < MIN_SAFE_ROSTER_COUNT:
-            log.warning(
+            log.error(
                 "leaver cleanup skipped — only %d active members in the "
                 "roster (safety floor %d); scrape problem?",
                 len(active), MIN_SAFE_ROSTER_COUNT,

@@ -1210,8 +1210,8 @@ class MissionScheduler:
                 await self.rotation.deactivate_with_note(
                     entry["id"], f"⚠️ geocode failed: {exc}"
                 )
-                log.warning(
-                    "rotation entry %s deactivated — geocode failed: %s",
+                log.error(
+                    "mission rotation entry %s switched off — geocode failed: %s",
                     entry["id"], exc,
                 )
                 return 0
@@ -1238,6 +1238,8 @@ class MissionScheduler:
             return 0
         if outcome.state == "not_found":
             await self.rotation.deactivate_with_note(entry["id"], outcome.detail)
+            log.error("mission rotation entry %s switched off — %s",
+                      entry["id"], outcome.detail)
             return 0
         if outcome.state == "refused":
             # The free button is not there yet (game lagging, previous

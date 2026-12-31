@@ -26,6 +26,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from ..core.admin_alerts import NO_ALERT, ActionLine, action_channel
 from ..db.repos import LinksRepo, MembersRepo, SanctionsRepo
 from ..services.sanction_rules import (
     COC_RULES,
@@ -1214,7 +1215,7 @@ class SanctionsCog(commands.Cog):
         if not created:
             return
         channel = (
-            self.bot.channel_for("sanctions") or self.bot.channel_for("admin_log")
+            action_channel(self.bot, "sanctions")
         )
         if channel is None:
             return
@@ -1492,19 +1493,19 @@ class SanctionsCog(commands.Cog):
             return
         cfg = self.bot.cfg.automation.sanctions
         if esc["mode"] == "advisory":
-            await self.bot.notify_admin(
+            await self.bot.notify_action(
                 f"⚖️ **{name}** — {esc['advice']} (manual action required)"
             )
             return
         if esc["mode"] == "auto":
-            await self.bot.notify_admin(
+            await self.bot.notify_action(
                 f"⚖️ **{name}** — {esc['advice']}\n"
                 f"Auto mode: the bot acts in ~{cfg.escalation_gap_hours}h "
                 "unless the offense is revoked or dismissed first."
             )
             return
         channel = (
-            self.bot.channel_for("sanctions") or self.bot.channel_for("admin_log")
+            action_channel(self.bot, "sanctions")
         )
         if channel is None:
             return
@@ -1576,7 +1577,10 @@ class SanctionsCog(commands.Cog):
                     discord_user_id=discord_id, count=count, by=by,
                 )
             outcome = outcome or "⚠️ No action was possible."
-            await self.bot.notify_admin(f"{outcome} (button by {by})")
+            line = f"{outcome} (button by {by})"
+            await self.bot.notify_report(None, [
+                ActionLine(line) if isinstance(outcome, ActionLine) else line
+            ])
         try:
             message = interaction.message
             embed = message.embeds[0] if message and message.embeds else None
@@ -1652,15 +1656,32 @@ class SanctionsCog(commands.Cog):
             except (discord.Forbidden, discord.HTTPException, discord.NotFound):
                 pass
         if not name:
+            if discord_id:
+                await self._not_told(
+                    f"<@{discord_id}>", sanction_type, "Discord DMs closed",
+                )
             return
         try:
             plain = text.replace("**", "")
             result = await self.bot.dm_mirror.send_new(name, "Sanction", plain)
             if not result.get("ok"):
-                log.warning("sanction in-game PM to %s failed: %s",
-                            name, result.get("detail"))
-        except Exception:  # noqa: BLE001 — a PM must never fail the command
-            log.exception("sanction in-game PM to %s errored", name)
+                await self._not_told(name, sanction_type, result.get("detail"))
+        except Exception as exc:  # noqa: BLE001 — a PM must never fail the command
+            log.exception("sanction in-game PM to %s errored", name,
+                          extra=NO_ALERT)
+            await self._not_told(name, sanction_type, str(exc))
+
+    async def _not_told(
+        self, name: str, sanction_type: str, detail: str | None,
+    ) -> None:
+        log.warning("sanction message to %s failed: %s", name, detail)
+        if self.bot.cfg.automation.dry_run:
+            return  # nothing is sent in dry-run, by design
+        await self.bot.notify_action(
+            f"✉️ **{name}** could not be told about their sanction "
+            f"({sanction_type}): {detail or 'no reason given'}. "
+            "Please tell them yourself."
+        )
 
 
 async def setup(bot) -> None:

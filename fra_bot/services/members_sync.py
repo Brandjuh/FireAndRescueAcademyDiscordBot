@@ -99,7 +99,9 @@ class MembersSyncService:
                 rows_parsed=len(roster),
                 message=message,
             )
-            log.warning("%s", message)
+            # Every later run compares against the same count, so this never
+            # clears by itself: an admin has to look.
+            log.error("%s", message)
             return []
 
         events = await self._members.apply_roster(

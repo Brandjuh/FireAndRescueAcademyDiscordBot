@@ -23,6 +23,13 @@ from .admin import is_fra_admin
 
 log = logging.getLogger(__name__)
 
+#: One alert covers all members: the cause is nearly always the bot's place
+#: in the role list, not the member.
+_ROLE_ERROR = (
+    "membersync: could not %s the Verified role for %s (%s) — the bot's own "
+    "role must be above Verified and have Manage Roles"
+)
+
 QUEUE_INTERVAL_SECONDS = 120
 PRUNE_INTERVAL_HOURS = 1
 
@@ -135,7 +142,8 @@ class MemberSyncCog(commands.Cog):
             try:
                 await member.add_roles(role, reason=reason)
             except discord.HTTPException as exc:
-                log.warning("membersync: could not add role to %s: %s", member, exc)
+                log.error(_ROLE_ERROR, "add", member, exc,
+                          extra={"alert_key": "verified-role"})
 
     async def _dm(self, user: discord.abc.User, text: str) -> None:
         try:
@@ -279,8 +287,8 @@ class MemberSyncCog(commands.Cog):
                     role, reason="MemberSync: rejoined under another name"
                 )
             except discord.HTTPException as exc:
-                log.warning("membersync: could not remove role from %s: %s",
-                            member, exc)
+                log.error(_ROLE_ERROR, "remove", member, exc,
+                          extra={"alert_key": "verified-role"})
         account = _rejoin_account(outcome.expected_name, outcome.mc_user_id)
         await self._dm(
             member, _REJOIN_RENAME.format(account=account, name=member.display_name)
@@ -484,8 +492,8 @@ class MemberSyncCog(commands.Cog):
         try:
             await member.remove_roles(role, reason=f"MemberSync unlink by {by}")
         except discord.HTTPException as exc:
-            log.warning("membersync: could not remove role from %s: %s",
-                        member, exc)
+            log.error(_ROLE_ERROR, "remove", member, exc,
+                      extra={"alert_key": "verified-role"})
             return removed, False
         return removed, True
 
@@ -545,8 +553,8 @@ class MemberSyncCog(commands.Cog):
                         role, reason="MemberSync: left the alliance"
                     )
                 except discord.HTTPException as exc:
-                    log.warning("membersync: could not remove role from %s: %s",
-                                member, exc)
+                    log.error(_ROLE_ERROR, "remove", member, exc,
+                              extra={"alert_key": "verified-role"})
                     continue
                 log.info("membersync: removed verified role from %s (MC %s)",
                          member, mc_user_id)
@@ -575,8 +583,8 @@ class MemberSyncCog(commands.Cog):
                                "still in the alliance",
                     )
                 except discord.HTTPException as exc:
-                    log.warning("membersync: could not restore role for %s: %s",
-                                member, exc)
+                    log.error(_ROLE_ERROR, "restore", member, exc,
+                              extra={"alert_key": "verified-role"})
                     continue
                 log.info("membersync: restored verified role for %s (MC %s)",
                          member, mc_user_id)

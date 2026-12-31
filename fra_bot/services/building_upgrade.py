@@ -29,6 +29,7 @@ import logging
 from dataclasses import dataclass, field
 
 from ..config import Config
+from ..core.admin_alerts import ActionLine
 from ..db.database import Database
 from ..db.repos import RunsRepo
 from ..mc.buildings_api import BUILDING_TYPE_IDS
@@ -317,11 +318,11 @@ class BuildingUpgradeService:
                     )
                 else:
                     report.errors += 1
-                    report.lines.append(
+                    report.lines.append(ActionLine(
                         f"⚠️ {b.name}: level upgrade did not take "
                         f"(still {level_after if level_after is not None else '?'}) "
                         "— check alliance funds"
-                    )
+                    ))
                     # Don't burn the action budget retrying a refused raise.
                     level_blocked = True
                 level_before = None
@@ -338,7 +339,8 @@ class BuildingUpgradeService:
                         level_before = level  # verified on the next re-fetch
                     else:
                         report.errors += 1
-                        report.lines.append(f"❌ {b.name}: level upgrade rejected")
+                        report.lines.append(
+                            ActionLine(f"❌ {b.name}: level upgrade rejected"))
                         return
                     continue  # re-fetch: verify, then raise further toward max
 
@@ -359,7 +361,8 @@ class BuildingUpgradeService:
                 report.lines.append(f"✅ {b.name}: bought extension {nxt.ext_id}{price}")
             else:
                 report.errors += 1
-                report.lines.append(f"❌ {b.name}: extension {nxt.ext_id} rejected")
+                report.lines.append(
+                    ActionLine(f"❌ {b.name}: extension {nxt.ext_id} rejected"))
                 return
 
     # -- eligibility -----------------------------------------------------

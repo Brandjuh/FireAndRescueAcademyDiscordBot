@@ -562,6 +562,26 @@ starts back off for an hour (the bot knows what it started, so it doesn't
 hammer doomed attempts), and only a request that keeps being refused for
 48 hours is surfaced as failed. Owner coin starts bypass the backoff.
 
+### One channel for everything an admin has to do
+
+`discord.channels.admin_actions` gets every message an admin has to act
+on; the admin log keeps the summaries nobody has to do anything with.
+
+* **To decide**: applications the bot did not accept itself, training and
+  building requests that failed, sanctions to review, escalation steps.
+* **To do by hand**: a kick or mute that did not work, a member who could
+  not be told about their sanction, donation warnings where a kick is due,
+  missions that failed to start, a daily build that went wrong.
+* **To repair**: a sync job that failed three times in a row, a stuck
+  queue, a wrong channel or role setting, and any other error the bot
+  writes to its log. Turn that last group off with
+  `!fra set error_alerts off`.
+
+The same problem is repeated at most once a day (a stuck queue every six
+hours). When the channel is unreachable the message goes to the admin log.
+For developers: `log.error` / `log.exception` means "an admin has to look"
+and ends up here, `log.warning` does not (`fra_bot/core/admin_alerts.py`).
+
 ### Member tax warnings (5% donation)
 
 The old bot's warning system, ported. Every 6 hours (when
@@ -570,9 +590,9 @@ roster: a member below the minimum donation (default 5%) gets an in-game
 PM — a friendly reminder first, then two official warnings, at least 7
 days apart, capped at three. Brand-new members get a 24h grace period.
 After the third unresolved warning the member is flagged **KICK DUE** in
-the admin channel; the kick only happens automatically when
-`tax_warnings.auto_kick` is switched on (off by default). Every action
-(warning sent, reset, kick flag) is posted to the admin channel.
+the admin-action channel; the kick only happens automatically when
+`tax_warnings.auto_kick` is switched on (off by default). Warnings sent
+and resets are posted to the admin log.
 
 **A member who fixes their donation is reset immediately** — warnings
 stop the moment the roster shows the rate at/above the minimum, and a

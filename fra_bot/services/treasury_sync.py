@@ -84,7 +84,7 @@ class TreasurySyncService:
         if total_funds is not None:
             await self._treasury.record_balance(total_funds)
         else:
-            log.warning("Could not parse total alliance funds from kasse page")
+            log.error("Could not parse total alliance funds from kasse page")
 
         # …and re-read them AFTER. Taking the keys up front fixed one race
         # (a pre-reset sync filing under the new day) but created its

@@ -11,8 +11,9 @@ survives updates/restarts and every config state) and each tick:
 * finds actionable training/building rows that have sat still too long,
   names WHY (switch off, dry-run, circuit open, login rot, lock busy)
   and — when nothing blocks — re-kicks the queue itself,
-* reports each distinct reason to the admin log with a per-reason
-  cooldown, so it nags without flooding.
+* reports each distinct reason to the admin-action channel with a
+  per-reason cooldown, so it nags without flooding (an open circuit
+  breaker recovers by itself and only goes to the admin log).
 
 It only reads shared state and calls the same execute path the poller
 uses (under the same job lock) — it can never double-start a class.
@@ -25,6 +26,7 @@ import datetime as dt
 import hashlib
 import logging
 
+from ..core.admin_alerts import action_channel
 from ..db.repos import AutomationRepo, StateRepo
 
 log = logging.getLogger(__name__)
@@ -241,7 +243,9 @@ class AutomationWatchdog:
             lock.release()
 
     async def _notify(self, key: str, reason: str, now: dt.datetime) -> None:
-        """One admin-log line per distinct reason KEY, cooled down."""
+        """One notice per distinct reason KEY, cooled down."""
+        # The breaker closes by itself; everything else needs an admin.
+        waits = key.startswith("circuit:")
         key = "watchdog:notice:" + hashlib.sha1(
             key.encode("utf-8")
         ).hexdigest()[:10]
@@ -250,7 +254,10 @@ class AutomationWatchdog:
             return
         await self.state.set(key, now.isoformat())
         log.warning("watchdog: %s", reason)
-        channel = self.bot.channel_for("admin_log")
+        channel = (
+            self.bot.channel_for("admin_log") if waits
+            else action_channel(self.bot)
+        )
         if channel is None:
             return
         try:

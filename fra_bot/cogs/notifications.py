@@ -17,6 +17,7 @@ import discord
 from discord.ext import commands, tasks
 
 from ..core import log_routes
+from ..core.admin_alerts import action_channel
 from ..db.repos import (
     ApplicationsRepo,
     LinksRepo,
@@ -211,6 +212,8 @@ class NotificationsCog(commands.Cog):
         channel = self.bot.channel_for("applications")
         if channel is None:
             return
+        # Applications an admin has to decide on go to the action channel.
+        decide = action_channel(self.bot, "applications")
         auto = (
             self.bot.cfg.automation.applications.auto_accept
             and not self.bot.cfg.automation.dry_run
@@ -261,7 +264,7 @@ class NotificationsCog(commands.Cog):
                     )
                 embed.set_footer(text=f"Application ID: {row['application_id']}")
                 outcome = await self._send_or_skip(
-                    channel, embed,
+                    decide, embed,
                     lambda r=row: self._apps.mark_posted(r["application_id"]),
                     label="application",
                     view=view,
@@ -329,7 +332,7 @@ class NotificationsCog(commands.Cog):
                 embed.add_field(name="Profile", value=url[:_FIELD_LIMIT], inline=False)
             embed.set_footer(text=f"Application ID: {row['application_id']}")
             outcome = await self._send_or_skip(
-                channel, embed,
+                channel if view is None else decide, embed,
                 lambda r=row: self._apps.mark_posted(r["application_id"]),
                 label="application",
                 view=view,
