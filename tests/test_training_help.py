@@ -1,6 +1,7 @@
 """Automatic answer to "how do I start a training?" (game chat + Discord)."""
 
 import datetime as dt
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +15,17 @@ from fra_bot.mc.errors import FetchError
 from fra_bot.mc.parsers.chat import ChatMessage
 from fra_bot.services.chat_sync import ChatSyncService
 from fra_bot.services.training_help import TrainingHelpService
-from fra_bot.services.training_questions import asks_for_training, mentions_training
+from fra_bot.mc.trainings_catalog import (
+    COURSE_ALIASES,
+    DISCIPLINES,
+    TRAINING_CODES,
+)
+from fra_bot.services.training_questions import (
+    COURSE_NICKNAMES,
+    asks_for_training,
+    mentions_training,
+)
+from fra_bot.services.trainings import TRAINING_COURSES_STATE_KEY
 
 REQUEST_CHANNEL = 1421627971831070730
 
@@ -174,10 +185,82 @@ def test_bare_course_name_shared_from_a_mission_is_a_unit_call():
     assert asks_for_training("can i get swat training", mission_call=True)
 
 
+CATALOG = {name for courses in DISCIPLINES.values() for name in courses}
+SPELLINGS = sorted(
+    CATALOG
+    | {code for _, _, code in TRAINING_CODES}
+    | {a for aliases in COURSE_ALIASES.values() for a in aliases}
+    | {n for nicks in COURSE_NICKNAMES.values() for n in nicks}
+)
+
+
+def test_every_course_has_its_nicknames_listed():
+    assert set(COURSE_NICKNAMES) == CATALOG
+
+
+@pytest.mark.parametrize("template", [
+    "can someone start {}",
+    "Can someone please open a {} class?",
+    "Can I get {}",
+    "can i get {} training",
+    "please open {}",
+    "{} training",
+    "{} class please",
+    "how do i start {}",
+    "how do i get {}",
+    "i need a {} class",
+    "where can i request {} training",
+    "is there a {} course open",
+    "anyone wanna host a {} class",
+])
+def test_every_course_is_recognized_in_every_spelling(template):
+    missed = [
+        name for name in SPELLINGS
+        for text in (name, name.lower(), name.replace(" ", ""))
+        if not asks_for_training(template.format(text))
+    ]
+    assert missed == []
+
+
+@pytest.mark.parametrize("text", [
+    "can someone start detectve",
+    "can i get hazmatt",
+    "can someone open sharpshoter pls",
+    "can someone start lifegaurd",
+    "please open motorcyle",
+    "can someone start truck drivers licence",
+    "can i get smokejumpers",
+])
+def test_mistyped_course_names_are_recognized(text):
+    assert asks_for_training(text)
+
+
+@pytest.mark.asyncio
+async def test_course_the_game_adds_later_is_recognized():
+    chat = FakeChat()
+    service = _service(chat)
+    assert not await service.asks("can someone start hovercraft handling")
+    chat.state.data[TRAINING_COURSES_STATE_KEY] = json.dumps(
+        {"courses": {"coastal": {"Hovercraft Handling Training": 4}}}
+    )
+    service._courses_at = None  # the hourly refresh is due
+    assert await service.asks("can someone start hovercraft handling")
+    assert await service.asks("can someone start swat")
+
+
+class FakeState:
+    def __init__(self):
+        self.data = {}
+
+    async def get(self, key):
+        return self.data.get(key)
+
+
 class FakeChat:
     def __init__(self, error=None):
         self.posts = []
         self.error = error
+        self.state = FakeState()
         self.client = SimpleNamespace(
             url=lambda path: "https://www.missionchief.com" + path
         )
