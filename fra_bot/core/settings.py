@@ -265,7 +265,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("automation.training_help.request_channel_id", "int", True,
             "Channel the Discord training answer points to"),
     Setting("automation.training_help.game_message", "str", True,
-            "In-game training answer ({name} = asker, {link} = board topic)"),
+            "In-game training answer ({name} = asker)"),
     Setting("automation.training_help.discord_message", "str", True,
             "Discord training answer ({channel} = request channel)"),
     Setting("automation.chat.interval_seconds", "int", False,

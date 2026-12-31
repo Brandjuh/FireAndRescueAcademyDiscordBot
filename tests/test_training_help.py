@@ -288,12 +288,16 @@ def _question(user_id=1, name="Mtycofire", text="how do I start a training?",
 
 
 @pytest.mark.asyncio
-async def test_game_answer_is_public_and_links_the_board_topic():
+async def test_game_answer_is_public_and_gives_the_route_to_the_topic():
     service = _service()
     assert await service.answer_game([_question()]) == 1
     [text] = service.chat.posts
     assert text.startswith("@Mtycofire ")
-    assert "https://www.missionchief.com/alliance_threads/5935" in text
+    # Links do not open from the game chat: the route is spelled out.
+    assert "Menu > Alliance > Board" in text
+    assert "[REQUEST] Training" in text
+    assert "http" not in text
+    assert not asks_for_training(text)
     # Same person again within the cooldown: quiet.
     assert await service.answer_game([_question()]) == 0
     assert len(service.chat.posts) == 1
