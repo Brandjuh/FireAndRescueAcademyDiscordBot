@@ -12,7 +12,8 @@ from fra_bot.db.database import Database
 from fra_bot.mc.errors import FetchError
 from fra_bot.mc.parsers.chat import ChatMessage
 from fra_bot.services.chat_sync import ChatSyncService
-from fra_bot.services.training_help import TrainingHelpService, asks_for_training
+from fra_bot.services.training_help import TrainingHelpService
+from fra_bot.services.training_questions import asks_for_training, mentions_training
 
 REQUEST_CHANNEL = 1421627971831070730
 
@@ -46,6 +47,44 @@ REQUEST_CHANNEL = 1421627971831070730
     "i need swat trained people",
     "What's the procedure for getting a training started?",
     "When will someone start a swat training?",
+    # Roel, 2026-12-31, and variations members type.
+    "Can I get swat training",
+    "can i get swat",
+    "Can I get SWAT please",
+    "@Brandjuh can i get swat training",
+    "can i get a traning for swat",
+    "can we get some trainings going",
+    "Can we get sheriff class please",
+    "i need a warden training",
+    "Can you do aarf training for fire department please",
+    "swat class pls",
+    "any swat training",
+    "anyone doing a hazmat class?",
+    "when is the next swat class",
+    "what trainings are available",
+    "is there swat training",
+    "do we have training here",
+    "where do i find the trainings",
+    "where are the classes?",
+    "could i get my officers trained in swat",
+    "can i train my guys here",
+    "interested in hazmat training",
+    "looking to get a k9 class",
+    "hey guys, how do trainings work",
+    "wheres the training",
+    "should i request training here?",
+    "i wanna do swat training",
+    "how do i get hazmat",
+    "can someone start csi",
+    "Hi! New here. Swat training?",
+    "can sum1 start swat training",
+    "I'm looking to train some people in ARFF",
+    "is it ok if i request a training",
+    "swat training needed",
+    "could use a swat class",
+    "I need my guys to get swat trained",
+    "how do I add personnel to the class",
+    "im new how do i get training done",
 ])
 def test_training_requests_are_recognized(text):
     assert asks_for_training(text)
@@ -74,6 +113,24 @@ def test_training_requests_are_recognized(text):
     "do we have a mission today, my class is over",
     "can someone take the critical care patients?",
     "the bot will start your training",
+    "You can request a training in our board topic, the bot will start it",
+    "Can I get SWAT at my mission",
+    "need swat please",
+    "can i get swat for this bank robbery",
+    "why is my training not started?",
+    "is my training done yet?",
+    "has the training started?",
+    "are you training today?",
+    "I have training tomorrow, can someone take over",
+    "can anyone help with the training center fire mission",
+    "can you check the training board",
+    "We have a class open for SWAT, 10 seats",
+    "What class of ship is that?",
+    "Half my staff is in training, can someone cover?",
+    "no training needed",
+    "i want more credits before the class ends",
+    "any swat available?",
+    "can i get an fbi unit",
     "!fra classes how do I start a training",
     "https://example.com/how-to-start-a-training",
     "> how do I start a training?\nnice one",
@@ -81,6 +138,11 @@ def test_training_requests_are_recognized(text):
 ])
 def test_other_talk_is_left_alone(text):
     assert not asks_for_training(text)
+
+
+def test_bare_course_name_shared_from_a_mission_is_a_unit_call():
+    assert not asks_for_training("can i get swat", mission_call=True)
+    assert asks_for_training("can i get swat training", mission_call=True)
 
 
 class FakeChat:
@@ -219,6 +281,8 @@ async def test_bridge_answers_members_but_not_relayed_discord_messages(tmp_path)
     pages = {"/alliance_chats": (
         node(11, 1, "Member", question)
         + node(12, 2, "OurBot", f"[Brandjuh] {question}")
+        # The owner typing in the game on the bot's account.
+        + node(13, 2, "OurBot", "can i get swat training")
     )}
 
     async def fetch_page(path, **kwargs):
@@ -253,8 +317,83 @@ async def test_bridge_answers_members_but_not_relayed_discord_messages(tmp_path)
             training_help=_service(chat),
         )
         await cog._sync_once()
-        assert len(posts) == 1 and posts[0].startswith("@Member ")
+        assert len(posts) == 1 and posts[0].startswith("@Member @OurBot ")
         await cog._sync_once()  # nothing new: no second answer
         assert len(posts) == 1
     finally:
         await db.close()
+
+
+class ScanChannel:
+    def __init__(self, channel_id, messages, *, readable=True):
+        self.id = channel_id
+        self.name = f"c{channel_id}"
+        self._messages = messages
+        self._rights = SimpleNamespace(
+            view_channel=readable, read_message_history=readable
+        )
+
+    def permissions_for(self, member):
+        return self._rights
+
+    async def history(self, **kwargs):
+        for message in self._messages:
+            yield message
+
+
+def _scanned(content="", *, bot=False, embed_text=None):
+    embeds = []
+    if embed_text:
+        embeds = [SimpleNamespace(
+            fields=[SimpleNamespace(name="Message", value=embed_text)])]
+    return SimpleNamespace(
+        author=SimpleNamespace(bot=bot), content=content, embeds=embeds)
+
+
+@pytest.mark.asyncio
+async def test_scan_sorts_real_messages_and_reads_the_mirrored_game_chat():
+    cog = TrainingHelpCog(SimpleNamespace(
+        training_help=_service(),
+        cfg=SimpleNamespace(discord=SimpleNamespace(
+            channels=SimpleNamespace(chat_bridge=900))),
+    ))
+    guild = SimpleNamespace(me=object(), threads=[], text_channels=[
+        ScanChannel(900, [_scanned(bot=True, embed_text="can i get swat training")]),
+        ScanChannel(1, [
+            _scanned("how long does training take?"),
+            _scanned("nice weather"),
+            _scanned("!fra classes training"),
+            _scanned(bot=True, embed_text="can i get a class"),
+        ]),
+        ScanChannel(2, [_scanned("secret training?")], readable=False),
+    ])
+    hit, missed, notes = {}, {}, []
+    ctx = SimpleNamespace(guild=guild, author=object())
+    await cog._scan(ctx, 30, hit, missed, notes)
+    assert hit == {"can i get swat training": 1}
+    assert missed == {"how long does training take?": 1}
+    assert "1x  can i get swat training" in cog._report(30, hit, missed, notes)
+    assert not mentions_training("nice weather")
+
+
+@pytest.mark.asyncio
+async def test_status_names_what_blocks_an_answer():
+    service = _service(discord_enabled=False, dry_run=True)
+
+    async def own_account():
+        return None
+
+    cfg = service.cfg
+    cfg.automation.chat = SimpleNamespace(enabled=False)
+    cfg.discord = SimpleNamespace(channels=SimpleNamespace(chat_bridge=0))
+    cog = TrainingHelpCog(SimpleNamespace(
+        training_help=service, cfg=cfg, get_channel=lambda cid: None,
+        chat_sync=SimpleNamespace(own_account=own_account),
+    ))
+    service.claim("discord:5")
+    text = "\n".join(
+        await cog._status(SimpleNamespace(author=SimpleNamespace(id=5))))
+    assert "!fra set training_help.discord_enabled on" in text
+    assert "!fra set chat.enabled on" in text
+    assert "nothing is posted in-game" in text
+    assert "next one is possible in 60 min" in text
