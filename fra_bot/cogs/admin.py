@@ -55,6 +55,19 @@ def is_fra_admin_ctx(ctx: commands.Context) -> bool:
 PUBLIC_FRA_COMMANDS = frozenset({"fra profile", "fra alliance"})
 
 
+def is_sanction_admin():
+    """Admins plus ``discord.decision_role_ids``: the ``!sanction``
+    commands, but none of the other admin commands."""
+    async def predicate(ctx: commands.Context) -> bool:
+        if is_fra_admin_ctx(ctx):
+            return True
+        if ctx.guild is None:
+            return False
+        allowed = set(ctx.bot.cfg.discord.decision_role_ids)
+        return any(role.id in allowed for role in ctx.author.roles)
+    return commands.check(predicate)
+
+
 def is_fra_admin():
     async def predicate(ctx: commands.Context) -> bool:
         return is_fra_admin_ctx(ctx)

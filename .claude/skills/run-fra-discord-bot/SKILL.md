@@ -171,8 +171,9 @@ egress, not a bug. The live deployment self-updates from `main` via
   after adding a cfg field → test fixtures build cfg by hand; add the
   new field to the `SimpleNamespace` fixtures the failing tests use.
 
-- **Card buttons have their own rights check.** Application and request
-  cards use `_can_decide` (admins plus `discord.decision_role_ids`);
-  sanctions, commands and settings stay on `admin_role_ids`. New decision
+- **Deciding has its own rights check.** Application, request and sanction
+  actions use `_can_decide` / `is_sanction_admin` (admins plus
+  `discord.decision_role_ids`); `!fra` commands, settings and Discord
+  unlinking stay on `admin_role_ids`. New decision
   cards need a way out that takes no game action, because the game-side
   item can vanish before anyone clicks.

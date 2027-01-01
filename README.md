@@ -363,8 +363,10 @@ numbers; 60 s cooldown per user, one render at a time):
 Requires Discord administrator permission or a role listed in
 `discord.admin_role_ids`.
 
-Roles in `discord.decision_role_ids` may only use the buttons on application
-cards (Accept / Deny / Cancel) and failed-request cards (Approve / Deny).
+Roles in `discord.decision_role_ids` may use the buttons on application cards
+(Accept / Deny / Cancel) and failed-request cards (Approve / Deny), open
+`/dossier`, and give, review, edit and revoke sanctions (`!sanction` included).
+They get no `!fra` admin commands, settings or Discord unlinking.
 **Cancel** removes an application card without touching the game, for an
 applicant who no longer exists.
 

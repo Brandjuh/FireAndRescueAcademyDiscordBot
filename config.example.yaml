@@ -121,8 +121,8 @@ discord:
   # Role ids allowed to use admin commands (besides server administrators).
   admin_role_ids: []
   # Role ids allowed to use the buttons on application cards (Accept / Deny /
-  # Cancel) and failed-request cards (Approve / Deny). Gives no other admin
-  # rights.
+  # Cancel) and failed-request cards (Approve / Deny), and to give, review,
+  # edit and revoke sanctions. Gives no !fra commands and no settings.
   decision_role_ids: [544117282167586836]
   # Role that is always pinged by the eventpinger (Notify-Event).
   notify_event_role_id: 669496241591418890

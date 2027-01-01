@@ -158,8 +158,8 @@ def _is_admin_interaction(interaction: discord.Interaction) -> bool:
 
 
 def _can_decide(interaction: discord.Interaction) -> bool:
-    """May this member use the application and request cards? Admins, plus
-    the roles in ``discord.decision_role_ids``."""
+    """May this member decide on application, request and sanction cards?
+    Admins, plus the roles in ``discord.decision_role_ids``."""
     if _is_admin_interaction(interaction):
         return True
     member = interaction.user

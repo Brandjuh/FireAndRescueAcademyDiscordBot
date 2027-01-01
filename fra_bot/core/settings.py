@@ -156,8 +156,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("discord.admin_role_ids", "intlist", True,
             "Roles allowed to use admin commands (comma-separated)"),
     Setting("discord.decision_role_ids", "intlist", True,
-            "Roles allowed to decide on application and request cards "
-            "(comma-separated)",
+            "Roles allowed to decide on application and request cards and "
+            "sanctions (comma-separated)",
             aliases=("decision_roles",)),
     # -- automation ----------------------------------------------------------
     Setting("automation.dry_run", "bool", True,

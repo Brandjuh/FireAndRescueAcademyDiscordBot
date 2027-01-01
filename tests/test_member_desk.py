@@ -331,7 +331,8 @@ def _bot(db, desk):
         return None
 
     cfg = desk.cfg
-    cfg.discord = NS(admin_role_ids=[7], staff_role_ids=[8])
+    cfg.discord = NS(
+        admin_role_ids=[7], staff_role_ids=[8], decision_role_ids=[])
     bot = NS(db=db, cfg=cfg, member_desk=desk, sanction_service=desk.sanctions,
              get_cog=lambda name: None, log_member_action=noop,
              notify_admin=noop)
@@ -401,6 +402,37 @@ async def test_only_admins_manage_sanctions(db):
     inter = await _press(inter.shown["view"], "Revoke", bot)
     assert (await desk.repo.get(out.sanction_id))["status"] == "active"
     await _press(inter.shown["view"], "Yes, revoke", bot)
+    assert (await desk.repo.get(out.sanction_id))["status"] == "revoked"
+
+
+async def test_decision_role_handles_sanctions_but_not_links(db):
+    desk = _desk(db)
+    bot = _bot(db, desk)
+    desk.cfg.discord.decision_role_ids = [9]
+    cog = ui.MemberDeskCog(bot)
+    person = await _one(desk, "42")
+    out = await desk.warn(person, OFFICIAL, "x", **WHO)
+
+    async def press(view, label):
+        inter = _inter(bot, admin=False)
+        inter.user.roles = [NS(id=9)]
+        button = next(
+            c for c in view.children if getattr(c, "label", "") == label)
+        if await view.interaction_check(inter):
+            await button.callback(inter)
+        return inter
+
+    inter = _inter(bot)
+    await cog.show(inter, person)
+    desk_view = inter.shown["view"]
+    picked = await press(desk_view, "Manage sanction (admin)")
+    assert isinstance(picked.shown["view"], ui.SanctionPickView)
+    refused = await press(desk_view, "Unlink Discord (admin)")
+    assert "Only admins" in refused.shown["content"]
+
+    await cog.show_sanction(inter, person, out.sanction_id)
+    asked = await press(inter.shown["view"], "Revoke")
+    await press(asked.shown["view"], "Yes, revoke")
     assert (await desk.repo.get(out.sanction_id))["status"] == "revoked"
 
 
