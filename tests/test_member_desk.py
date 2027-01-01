@@ -538,3 +538,68 @@ async def test_same_incident_button_defaults_on_the_rule(db, monkeypatch):
     await _press(asked.shown["view"], "Yes, mute FireFred", bot)
     assert (await desk.standing(person)).counting == 1
     assert (await desk.repo.recent())[0]["same_incident_as"] == first.sanction_id
+
+
+# -- the full history as text ------------------------------------------------
+
+async def test_full_history_is_complete_and_private(db):
+    from fra_bot.db.repos import MemberActionsRepo
+
+    desk = _desk(db)
+    bot = _bot(db, desk)
+    cog = ui.MemberDeskCog(bot)
+    person = await _one(desk, "42")
+    first = await desk.warn(person, OFFICIAL, "r" * 250, notes="inside\ninfo",
+                            **WHO)
+    for i in range(129):
+        await desk.warn(person, VERBAL, f"verbal-{i}", **WHO)
+    await desk.repo.revoke(first.sanction_id, revoked_by="Chief", detail="oops")
+    for i in range(130):
+        await MemberActionsRepo(db).log(
+            discord_user_id=None, mc_user_id=42, actor_name="FireFred",
+            action="profile_edit", detail=f"edit-{i} " + "d" * 200)
+    now = utcnow_iso()
+    await db.conn.executemany(
+        "INSERT INTO member_events (mc_user_id, name, event_type, old_value, "
+        "new_value, occurred_at) VALUES (42, 'FireFred', "
+        "'contribution_changed', ?, '9%', ?)",
+        [(f"old{i}%", now) for i in range(230)])
+    await db.execute(
+        "INSERT INTO automation_requests (kind, thread_id, post_id, "
+        "requester_name, requester_mc_id, status, created_at, updated_at) "
+        "VALUES ('training', 1, 1, 'FireFred', 42, 'done', ?, ?)", (now, now))
+    await db.execute(
+        "INSERT INTO scheduled_missions (source, kind, requester_mc_id, "
+        "address, status, created_at, updated_at) VALUES "
+        "('board', 'large', 42, 'Main Street', 'done', ?, ?)", (now, now))
+
+    inter = _inter(bot)
+    await cog.show(inter, person)
+    view = inter.shown["view"]
+    sent = {}
+
+    async def followup(content, **kw):
+        sent.update(kw, content=content)
+
+    inter = _inter(bot)
+    inter.followup = NS(send=followup)
+    await view.export.callback(inter)
+    assert sent["ephemeral"] is True
+    assert sent["file"].filename == "history-FireFred.txt"
+    text = sent["file"].fp.read().decode("utf-8-sig")
+    assert "SANCTIONS (130)" in text
+    assert "r" * 250 in text and "Notes:  inside info" in text
+    assert "revoked by Chief: oops" in text
+    assert all(f"verbal-{i}\n" in text for i in range(129))
+    assert all(f"edit-{i} " + "d" * 200 in text for i in range(130))
+    assert all(f"old{i}% → 9%" in text for i in range(230))
+    assert "training  [done]" in text and "Main Street" in text
+
+
+async def test_full_history_of_a_discord_only_person(db):
+    from fra_bot.services.member_history import build_history_text
+
+    desk = _desk(db)
+    person = await _one(desk, "visitor")
+    text = await build_history_text(db, desk, person)
+    assert "not linked" in text and "Nothing on file." in text
