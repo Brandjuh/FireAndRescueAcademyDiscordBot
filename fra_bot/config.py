@@ -124,8 +124,8 @@ class DiscordConfig:
     guild_id: int
     channels: DiscordChannels
     admin_role_ids: tuple[int, ...] = field(default_factory=tuple)
-    # Roles that may decide on the application and request cards, without
-    # the rest of the admin rights (commands, settings, sanctions).
+    # Roles that may decide on application and request cards and handle
+    # sanctions, without the rest of the admin rights (!fra, settings).
     decision_role_ids: tuple[int, ...] = (544117282167586836,)
     # Role granted by !verify (0 = membersync disabled).
     verified_role_id: int = 0

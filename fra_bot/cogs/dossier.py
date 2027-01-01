@@ -38,7 +38,7 @@ def _staff_check(bot, member) -> bool:
         return True
     allowed = set(bot.cfg.discord.admin_role_ids) | set(
         getattr(bot.cfg.discord, "staff_role_ids", ())
-    )
+    ) | set(getattr(bot.cfg.discord, "decision_role_ids", ()))
     return any(role.id in allowed for role in member.roles)
 
 

@@ -37,7 +37,7 @@ from ..services.sanction_rules import (
     ladder_step,
     under_warning_until,
 )
-from .admin import is_fra_admin, is_fra_admin_ctx
+from .admin import is_fra_admin_ctx, is_sanction_admin
 from .display import profile_url
 from .dossier import _staff_check
 
@@ -947,7 +947,7 @@ class SanctionsCog(commands.Cog):
     # -- commands ------------------------------------------------------------
 
     @commands.group(name="sanction", aliases=["sanctions"], invoke_without_command=True)
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction(self, ctx: commands.Context) -> None:
         keys = ", ".join(sorted(SANCTION_TYPE_KEYS))
         await ctx.send(
@@ -958,7 +958,7 @@ class SanctionsCog(commands.Cog):
         )
 
     @sanction.command(name="add")
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction_add(
         self, ctx: commands.Context, type_key: str, target: str, *,
         reason: str,
@@ -1029,7 +1029,7 @@ class SanctionsCog(commands.Cog):
         )
 
     @sanction.command(name="list")
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction_list(self, ctx: commands.Context, *, target: str) -> None:
         mc_user_id, name, discord_id = await self._resolve_target(ctx, target)
         rows = await self.repo.for_member(
@@ -1053,7 +1053,7 @@ class SanctionsCog(commands.Cog):
         )
 
     @sanction.command(name="recent")
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction_recent(self, ctx: commands.Context) -> None:
         rows = await self.repo.recent()
         if not rows:
@@ -1068,12 +1068,12 @@ class SanctionsCog(commands.Cog):
         await ctx.send("🕐 Recent sanctions:\n" + "\n".join(lines)[:1800])
 
     @sanction.command(name="stats")
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction_stats(self, ctx: commands.Context) -> None:
         await ctx.send(embed=await self.stats_embed())
 
     @sanction.command(name="view")
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction_view(self, ctx: commands.Context, sanction_id: int) -> None:
         """Full detail of one sanction, including notes and history."""
         row = await self.repo.get(sanction_id)
@@ -1125,7 +1125,7 @@ class SanctionsCog(commands.Cog):
         await ctx.send(embed=embed)
 
     @sanction.command(name="edit")
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction_edit(self, ctx: commands.Context, sanction_id: int) -> None:
         """Post the edit buttons for a sanction (same set as the review
         flow; Approve/Dismiss included while it is still unverified)."""
@@ -1152,7 +1152,7 @@ class SanctionsCog(commands.Cog):
         )
 
     @sanction.command(name="revoke")
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction_revoke(
         self, ctx: commands.Context, sanction_id: int
     ) -> None:
@@ -1187,7 +1187,7 @@ class SanctionsCog(commands.Cog):
         )
 
     @sanction.command(name="reviewscan")
-    @is_fra_admin()
+    @is_sanction_admin()
     async def sanction_reviewscan(self, ctx: commands.Context) -> None:
         """Run the game-log sanction review pass right now."""
         result = await self.bot.sanction_review.scan()
@@ -1296,9 +1296,9 @@ class SanctionsCog(commands.Cog):
         self, interaction: discord.Interaction, sanction_id: int, *,
         confirm: bool,
     ) -> None:
-        from .automation import _is_admin_interaction
+        from .automation import _can_decide
 
-        if not _is_admin_interaction(interaction):
+        if not _can_decide(interaction):
             await interaction.response.send_message(
                 "You don't have permission to do this.", ephemeral=True
             )
@@ -1381,9 +1381,9 @@ class SanctionsCog(commands.Cog):
     async def handle_review_edit(
         self, interaction: discord.Interaction, field: str, sanction_id: int,
     ) -> None:
-        from .automation import _is_admin_interaction
+        from .automation import _can_decide
 
-        if not _is_admin_interaction(interaction):
+        if not _can_decide(interaction):
             await interaction.response.send_message(
                 "You don't have permission to do this.", ephemeral=True
             )
@@ -1533,9 +1533,9 @@ class SanctionsCog(commands.Cog):
     async def handle_escalation_action(
         self, interaction: discord.Interaction, verb: str, sanction_id: int,
     ) -> None:
-        from .automation import _is_admin_interaction
+        from .automation import _can_decide
 
-        if not _is_admin_interaction(interaction):
+        if not _can_decide(interaction):
             await interaction.response.send_message(
                 "You don't have permission to do this.", ephemeral=True
             )

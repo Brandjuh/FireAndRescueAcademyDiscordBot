@@ -112,3 +112,20 @@ async def test_diag_reports_rendered_funds_fallback(monkeypatch):
     assert "alliance funds (rendered): 4,935,224" in text
     assert "fire: 1 (1 startable)" in text
     assert "academy 42" in text and "free class=yes" in text
+
+
+def test_decision_role_gets_sanction_commands_only():
+    import asyncio
+
+    from fra_bot.cogs.sanctions import SanctionsCog
+
+    ctx = _ctx(role_ids=(9,), admin_role_ids=(1,))
+    ctx.bot.cfg.discord.decision_role_ids = (9,)
+    other = _ctx(role_ids=(5,), admin_role_ids=(1,))
+    other.bot.cfg.discord.decision_role_ids = (9,)
+    group = SanctionsCog.sanction
+    for command in (group, *group.commands):
+        check, = command.checks
+        assert asyncio.run(check(ctx)) is True, command.name
+        assert asyncio.run(check(other)) is False, command.name
+    assert is_fra_admin_ctx(ctx) is False

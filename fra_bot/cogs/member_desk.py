@@ -25,7 +25,7 @@ from ..services.sanction_rules import (
     effective_status,
     ladder_advice,
 )
-from .automation import _is_admin_interaction
+from .automation import _can_decide, _is_admin_interaction
 from .dossier import _staff_check, dossier_embed
 from .sanctions import SANCTION_TYPE_KEYS
 
@@ -177,6 +177,13 @@ async def _admin_only(interaction: discord.Interaction) -> bool:
     return False
 
 
+async def _sanction_admin_only(interaction: discord.Interaction) -> bool:
+    """Editing and revoking sanctions: admins plus the decision roles."""
+    if _can_decide(interaction):
+        return True
+    return await _admin_only(interaction)
+
+
 class PickView(_DeskView):
     """Several people match: pick one."""
 
@@ -259,7 +266,7 @@ class DeskView(_DeskView):
 
     @discord.ui.button(label="Manage sanction (admin)", emoji="✏️", row=2)
     async def manage(self, interaction, button) -> None:
-        if await _admin_only(interaction):
+        if await _sanction_admin_only(interaction):
             await self.cog.pick_sanction(interaction, self.person)
 
     @discord.ui.button(label="Unlink Discord (admin)", emoji="🔗", row=2)
@@ -420,7 +427,7 @@ class SanctionPickView(_DeskView):
         )
 
         async def picked(interaction: discord.Interaction) -> None:
-            if await _admin_only(interaction):
+            if await _sanction_admin_only(interaction):
                 await cog.show_sanction(
                     interaction, person, int(select.values[0]))
 
@@ -461,12 +468,12 @@ class SanctionView(_DeskView):
             self.add_item(select)
 
     async def interaction_check(self, interaction) -> bool:
-        return await _admin_only(interaction)
+        return await _sanction_admin_only(interaction)
 
     @discord.ui.button(label="Edit reason / notes", emoji="📝", row=1)
     async def edit(self, interaction, button) -> None:
         async def save(inter, reason: str, notes: str) -> None:
-            if await _admin_only(inter):
+            if await _sanction_admin_only(inter):
                 await self.cog.edit_sanction(
                     inter, self.person, self.row["id"],
                     reason=reason or None, notes=notes,
@@ -799,7 +806,7 @@ class MemberDeskCog(commands.Cog):
 
     async def confirm_revoke(self, interaction, person: Person, row) -> None:
         async def yes(inter) -> None:
-            if await _admin_only(inter):
+            if await _sanction_admin_only(inter):
                 await self.revoke(inter, person, row)
 
         async def no(inter) -> None:
