@@ -170,3 +170,9 @@ egress, not a bug. The live deployment self-updates from `main` via
 - Tests failing with `AttributeError: … SimpleNamespace … enabled`
   after adding a cfg field → test fixtures build cfg by hand; add the
   new field to the `SimpleNamespace` fixtures the failing tests use.
+
+- **Card buttons have their own rights check.** Application and request
+  cards use `_can_decide` (admins plus `discord.decision_role_ids`);
+  sanctions, commands and settings stay on `admin_role_ids`. New decision
+  cards need a way out that takes no game action, because the game-side
+  item can vanish before anyone clicks.

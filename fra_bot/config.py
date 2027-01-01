@@ -124,6 +124,9 @@ class DiscordConfig:
     guild_id: int
     channels: DiscordChannels
     admin_role_ids: tuple[int, ...] = field(default_factory=tuple)
+    # Roles that may decide on the application and request cards, without
+    # the rest of the admin rights (commands, settings, sanctions).
+    decision_role_ids: tuple[int, ...] = (544117282167586836,)
     # Role granted by !verify (0 = membersync disabled).
     verified_role_id: int = 0
     # Roles allowed to use the staff console (besides admins).
@@ -720,6 +723,12 @@ def load_config(path: str | Path = "config.yaml") -> Config:
             ),
             admin_role_ids=tuple(
                 int(r) for r in (_get(raw, "discord", "admin_role_ids", default=[]) or [])
+            ),
+            decision_role_ids=tuple(
+                int(r) for r in (_get(
+                    raw, "discord", "decision_role_ids",
+                    default=[544117282167586836],
+                ) or [])
             ),
             verified_role_id=int(_get(raw, "discord", "verified_role_id", default=0)),
             staff_role_ids=tuple(

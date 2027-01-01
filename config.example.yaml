@@ -120,6 +120,10 @@ discord:
     mc_status: 543935264708362251
   # Role ids allowed to use admin commands (besides server administrators).
   admin_role_ids: []
+  # Role ids allowed to use the buttons on application cards (Accept / Deny /
+  # Cancel) and failed-request cards (Approve / Deny). Gives no other admin
+  # rights.
+  decision_role_ids: [544117282167586836]
   # Role that is always pinged by the eventpinger (Notify-Event).
   notify_event_role_id: 669496241591418890
   # Also post technical errors from the log to admin_actions (each distinct

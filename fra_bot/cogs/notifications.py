@@ -116,10 +116,38 @@ class ApplicationDenyButton(
             )
 
 
+class ApplicationCancelButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"fra:app:cancel:(?P<aid>[0-9]+)",
+):
+    """Removes the card without a game action, for an application that can
+    no longer be accepted or denied (e.g. the player is gone)."""
+
+    def __init__(self, application_id: int) -> None:
+        super().__init__(discord.ui.Button(
+            label="Cancel",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"fra:app:cancel:{application_id}",
+        ))
+        self.application_id = application_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match: re.Match):
+        return cls(int(match["aid"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        cog = interaction.client.get_cog("NotificationsCog")
+        if cog is not None:
+            await cog.handle_application_cancel(
+                interaction, self.application_id
+            )
+
+
 def _application_view(application_id: int) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(ApplicationAcceptButton(application_id))
     view.add_item(ApplicationDenyButton(application_id))
+    view.add_item(ApplicationCancelButton(application_id))
     return view
 
 
@@ -146,9 +174,12 @@ class NotificationsCog(commands.Cog):
                 "; ".join(f"{g}: {sorted(k)}" for g, k in drift.items()),
             )
 
-        # Accept/Deny buttons resolve their application id from the
+        # Accept/Deny/Cancel buttons resolve their application id from the
         # custom_id, so they keep working across restarts.
-        bot.add_dynamic_items(ApplicationAcceptButton, ApplicationDenyButton)
+        bot.add_dynamic_items(
+            ApplicationAcceptButton, ApplicationDenyButton,
+            ApplicationCancelButton,
+        )
         self.publish_loop.start()
 
     def cog_unload(self) -> None:
@@ -411,9 +442,9 @@ class NotificationsCog(commands.Cog):
         self, interaction: discord.Interaction, application_id: int, action: str
     ) -> None:
         """Accept/Deny button click on an application announcement."""
-        from .automation import _is_admin_interaction
+        from .automation import _can_decide
 
-        if not _is_admin_interaction(interaction):
+        if not _can_decide(interaction):
             await interaction.response.send_message(
                 "You don't have permission to do this.", ephemeral=True
             )
@@ -459,6 +490,47 @@ class NotificationsCog(commands.Cog):
         await self.bot.notify_admin(
             f"{icon} Alliance application of **{name}** {verb.lower()} by "
             f"{interaction.user.display_name}."
+        )
+
+    async def handle_application_cancel(
+        self, interaction: discord.Interaction, application_id: int
+    ) -> None:
+        """Cancel click: take the card away, leave the game untouched."""
+        from .automation import _can_decide
+
+        if not _can_decide(interaction):
+            await interaction.response.send_message(
+                "You don't have permission to do this.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        row = await self._apps.get(application_id)
+        name = row["applicant_name"] if row else f"application #{application_id}"
+        try:
+            await interaction.message.delete()
+        except discord.NotFound:
+            pass  # somebody else removed it first
+        except discord.HTTPException as exc:
+            await interaction.followup.send(
+                f"❌ Could not remove the card of **{name}**: {exc}",
+                ephemeral=True,
+            )
+            return
+        # The sync marks applications resolved once they leave the game's
+        # list; an open one still needs a decision there.
+        still_open = (
+            " The application was still open in the game at the last check, "
+            "so it can only be decided there now."
+            if row is not None and row["resolved_at"] is None else ""
+        )
+        await interaction.followup.send(
+            f"🗑️ Removed the card of **{name}**. Nothing was changed in the "
+            f"game.{still_open}",
+            ephemeral=True,
+        )
+        await self.bot.notify_admin(
+            f"🗑️ Application card of **{name}** cancelled by "
+            f"{interaction.user.display_name} (no game action).{still_open}"
         )
 
     async def _publish_member_events(self) -> None:
