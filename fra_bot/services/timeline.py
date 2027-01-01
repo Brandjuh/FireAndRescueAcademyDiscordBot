@@ -77,8 +77,17 @@ class TimelineEvent:
 async def build_timeline(
     db: Database, *, mc_user_id: int | None = None, name: str | None = None,
     discord_user_id: int | None = None, limit: int = 25,
+    full: bool = False,
 ) -> list[TimelineEvent]:
-    """The member's merged audit timeline, newest first."""
+    """The member's merged audit timeline, newest first. ``full`` lifts
+    every cap: all events, nothing shortened, and who did what to whom
+    on the alliance-log rows."""
+    def cap(number: int) -> int:
+        return -1 if full else number        # SQLite: LIMIT -1 = no limit
+
+    def cut(text: str | None, length: int) -> str:
+        return (text or "") if full else (text or "")[:length]
+
     events: list[TimelineEvent] = []
 
     # Roster change events.
@@ -92,8 +101,8 @@ async def build_timeline(
     if clauses:
         async with db.conn.execute(
             f"SELECT * FROM member_events WHERE {' OR '.join(clauses)} "
-            "ORDER BY id DESC LIMIT 200",
-            params,
+            "ORDER BY id DESC LIMIT ?",
+            (*params, cap(200)),
         ) as cur:
             for row in await cur.fetchall():
                 change = ""
@@ -122,24 +131,31 @@ async def build_timeline(
         async with db.conn.execute(
             f"SELECT * FROM alliance_logs WHERE ({' OR '.join(log_clauses)}) "
             f"AND action_key IN ({keys}) "
-            "ORDER BY id DESC LIMIT 200",
-            (*log_params, *PERSON_AUDIT_ACTION_KEYS),
+            "ORDER BY id DESC LIMIT ?",
+            (*log_params, *PERSON_AUDIT_ACTION_KEYS, cap(200)),
         ) as cur:
             for row in await cur.fetchall():
                 if row["action_key"] in EXCLUDED_ACTION_KEYS:
                     continue
+                who = ""
+                if full and (row["executed_name"] or row["affected_name"]):
+                    who = (
+                        f" (by {row['executed_name'] or '?'}"
+                        + (f", about {row['affected_name']}"
+                           if row["affected_name"] else "") + ")"
+                    )
                 events.append(TimelineEvent(
                     at=row["event_at"] or row["scraped_at"],
                     icon="🎮",
                     title=row["action_key"].replace("_", " "),
-                    detail=(row["description"] or "")[:120],
+                    detail=cut(row["description"], 120) + who,
                     source="logs",
                 ))
 
     # Sanctions register.
     for row in await SanctionsRepo(db).for_member(
         mc_user_id=mc_user_id, discord_user_id=discord_user_id,
-        name=name, limit=100,
+        name=name, limit=cap(100),
     ):
         status = effective_status(row)
         suffix = f" ({status})" if status != "active" else ""
@@ -147,7 +163,7 @@ async def build_timeline(
             at=row["created_at"],
             icon="🚨",
             title=f"{row['sanction_type']}{suffix}",
-            detail=f"#{row['id']} — {row['reason'][:100]}",
+            detail=f"#{row['id']} — {cut(row['reason'], 100)}",
             source="sanctions",
         ))
 
@@ -158,7 +174,7 @@ async def build_timeline(
     _mirrored = {"sanction_received", "sanction_revoked", "verified"}
     for row in await MemberActionsRepo(db).for_member(
         discord_user_id=discord_user_id, mc_user_id=mc_user_id,
-        name=name, limit=100,
+        name=name, limit=cap(100),
     ):
         if row["action"] in _mirrored:
             continue
@@ -166,7 +182,7 @@ async def build_timeline(
             at=row["created_at"],
             icon="🤖",
             title=row["action"].replace("_", " "),
-            detail=(row["detail"] or "")[:120],
+            detail=cut(row["detail"], 120),
             source="bot",
         ))
 
@@ -185,7 +201,7 @@ async def build_timeline(
         ))
 
     events.sort(key=lambda e: e.at or "", reverse=True)
-    return events[:limit]
+    return events if full else events[:limit]
 
 
 def render_timeline(name: str, events: list[TimelineEvent]) -> str:

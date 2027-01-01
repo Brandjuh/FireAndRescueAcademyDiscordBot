@@ -8,7 +8,9 @@ reason form, and the confirmation in front of every mute, kick and ban.
 
 from __future__ import annotations
 
+import io
 import logging
+import re
 from dataclasses import dataclass
 
 import discord
@@ -224,6 +226,10 @@ class DeskView(_DeskView):
     @discord.ui.button(label="History", emoji="📜", row=0)
     async def history(self, interaction, button) -> None:
         await self.cog.show(interaction, self.person, tab="history")
+
+    @discord.ui.button(label="Full history", emoji="📄", row=2)
+    async def export(self, interaction, button) -> None:
+        await self.cog.send_history(interaction, self.person)
 
     @discord.ui.button(label="Sanctions", emoji="⚖️", row=0)
     async def sanctions(self, interaction, button) -> None:
@@ -574,6 +580,24 @@ class MemberDeskCog(commands.Cog):
         return overview_embed(
             person, await self.desk.dossier(person), standing,
             self._threshold,
+        )
+
+    async def send_history(self, interaction, person: Person) -> None:
+        """Everything on file as a text file, next to the dossier."""
+        from ..services.member_history import build_history_text
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        person = await self.desk.refresh(person)
+        text = await build_history_text(self.bot.db, self.desk, person)
+        slug = re.sub(r"[^A-Za-z0-9_-]+", "_", person.name).strip("_")
+        await interaction.followup.send(
+            f"📄 Full history of **{discord.utils.escape_markdown(person.name)}**."
+            " It includes internal notes, so keep it within the staff.",
+            file=discord.File(
+                io.BytesIO(text.encode("utf-8-sig")),
+                filename=f"history-{slug or person.mc_user_id or 'member'}.txt",
+            ),
+            ephemeral=True,
         )
 
     async def _profile(self, person: Person) -> discord.Embed:

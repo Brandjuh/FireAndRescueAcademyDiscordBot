@@ -622,6 +622,9 @@ commands; those are unchanged. Everything opens privately.
   name. Several matches give a list to pick from. Someone who is only on
   Discord can be opened and warned; mute, kick and ban need a verified
   game account.
+* **Full history** puts everything on file in a text file, visible only
+  to you: details, every sanction with notes and changes, all requests
+  and missions, and the complete timeline.
 * **Warn** records any warning type. Verbal warnings given here are on
   file but never count towards removal.
 * **One incident, one offense**: when a mute follows a warning (or the
