@@ -228,3 +228,32 @@ async def test_real_specs_include_gamesync(db):
     assert "gamesync" in specs
     assert specs["gamesync"].cog_name == "GameSyncCog"
     assert specs["gamesync"].channel_id() == 555
+
+
+async def test_dossier_panel_replaces_the_old_member_panel(db):
+    from fra_bot.cogs.member_desk import MemberDeskCog
+    from fra_bot.config import DiscordChannels
+
+    target = DiscordChannels.__dataclass_fields__["dossier_panel"].default
+    assert target == 1426226521231589507
+    old, new = FakeChannel(555), FakeChannel(target)
+    keeper = _keeper(db, old)
+    keeper.bot.add_channel(new)
+    keeper.bot._cogs["MemberDeskCog"] = MemberDeskCog(keeper.bot)
+    channels = SimpleNamespace(dossier_panel=target)
+    keeper.bot.cfg = SimpleNamespace(
+        discord=SimpleNamespace(channels=channels),
+        automation=SimpleNamespace(
+            mission=SimpleNamespace(panel_channel_id=0)),
+    )
+    del keeper._specs                            # the real registry
+    # As the old bot version left it behind; another panel shares the channel.
+    was = await old.send(embed=discord.Embed(title="📇 Member Management"))
+    academy = await new.send(embed=discord.Embed(title="🏫 Academy"))
+    await keeper._state.set("panel:member:message", f"555:{was.id}")
+
+    assert await keeper.ensure("member") == "posted"
+    assert old.messages == []
+    assert academy in new.messages and len(new.messages) == 2
+    assert new.messages[1].embeds[0].title == "📇 Member Dossier"
+    assert await keeper.ensure("member") == "ok"

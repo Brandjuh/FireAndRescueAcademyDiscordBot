@@ -392,8 +392,8 @@ applicant who no longer exists.
 | `!fra dmpanel` | Force-repost the message panel (configured channel, else the current one) |
 | `!fra rankroles [sync\|dryrun]` | Credit rank roles: status, run a sync now, or preview without changes |
 | `!membersync` | MemberSync health: link count, retry queue, verified-role config |
-| `!memberpanel` | Force-repost the member-management panel |
-| `/dossier <member>` | Staff trial console next to `/member`: find someone by Discord id, Discord name, in-game id or in-game name, see everything on record, and warn, mute, kick or ban from there. See *One command per member* |
+| `!dossierpanel` | Force-repost the member dossier panel (`!memberpanel` still works) |
+| `/dossier <member>` | Staff console, also behind the button on the dossier panel: find someone by Discord id, Discord name, in-game id or in-game name, see everything on record, and warn, mute, kick or ban from there. See *One command per member* |
 | `!fra missions [limit]` | List recent scheduled missions and their status |
 | `!fra cancelmission <id>` | Cancel a not-yet-started scheduled mission |
 | `!fra deletemission <id\|all>` | Delete a mission row (any status); `all` clears finished ones |
@@ -620,10 +620,12 @@ count; `!fra taxwarnings scan` runs a pass on demand. All knobs are
 live-settable via `!fra set` (`tax_warnings.min_rate`, `min_days_between`,
 `grace_hours`, `max_per_run`, `auto_kick`, `interval_hours`).
 
-### One command per member (`/dossier`, trial)
+### One command per member (`/dossier`)
 
-`/dossier <member>` runs next to `/member`, the panels and the sanction
-commands; those are unchanged. Everything opens privately.
+`/dossier <member>` and the button on the **dossier panel**
+(`discord.channels.dossier_panel`; it replaced the member-management
+panel) open the same screen. `/member` and the sanction commands still
+exist unchanged. Everything opens privately.
 
 * **Finding**: Discord id or @mention, Discord name, in-game id, in-game
   name. Several matches give a list to pick from. Someone who is only on
@@ -733,14 +735,14 @@ Both settings can be changed live with `!fra set`.
 ### Self-maintaining panels
 
 The Discord panels (mission requests, training/building requests, member
-management) place and replace themselves — no manual reposting. On startup
+dossier) place and replace themselves — no manual reposting. On startup
 and every half hour the bot makes sure each configured panel channel holds
 exactly **one** current panel: a missing/deleted panel is posted, a panel
 whose text changed with an update is **edited in place** (it keeps its
 position), a panel whose channel changed in config moves along, and stray
 old copies are cleaned up. Channels: `automation.mission.panel_channel_id`
 (mission), `discord.channels.request_panel` (training/building),
-`discord.channels.member_panel` (member management) and
+`discord.channels.dossier_panel` (member dossier) and
 `discord.channels.class_panel` (free training classes per agency — an
 hourly job refreshes the counts and the panel is edited in place, so the
 channel always shows current numbers) — all settable live with

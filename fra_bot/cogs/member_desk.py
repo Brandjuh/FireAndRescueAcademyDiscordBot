@@ -1,7 +1,7 @@
 """`/dossier <member>`: one private screen to see and act on a member.
 
-A trial console NEXT TO `/member`, the member panel and the sanction
-commands, which keep working unchanged. Lookup, rules and actions live in
+Also opened by the button on the dossier panel. Runs NEXT TO `/member`
+and the sanction commands, which keep working unchanged. Lookup, rules and actions live in
 ``services/member_desk.py``; this file is the Discord side: tabs, the
 reason form, and the confirmation in front of every mute, kick and ban.
 """
@@ -25,6 +25,7 @@ from ..services.sanction_rules import (
     effective_status,
     ladder_advice,
 )
+from .admin import is_fra_admin_ctx
 from .automation import _can_decide, _is_admin_interaction
 from .dossier import _staff_check, dossier_embed
 from .sanctions import SANCTION_TYPE_KEYS
@@ -492,6 +493,44 @@ class SanctionView(_DeskView):
         await self.cog.show(interaction, self.person, tab="sanctions")
 
 
+# -- the panel -------------------------------------------------------------
+
+class DossierSearchModal(discord.ui.Modal, title="Find a member"):
+    query = discord.ui.TextInput(
+        label="Discord id or name, in-game id or name",
+        placeholder="e.g. DutchFireFighter or 123456", max_length=100,
+    )
+
+    def __init__(self, cog: "MemberDeskCog") -> None:
+        super().__init__()
+        self._cog = cog
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self._cog.open(interaction, str(self.query))
+
+
+class DossierPanelView(discord.ui.View):
+    """The public button; everything behind it is staff-only and private."""
+
+    def __init__(self, cog: "MemberDeskCog") -> None:
+        super().__init__(timeout=None)
+        self._cog = cog
+
+    # The old member panel's custom_id: a copy of it that could not be
+    # deleted opens the new dossier instead of a dead button.
+    @discord.ui.button(
+        label="Open dossier", style=discord.ButtonStyle.primary,
+        custom_id="fra:dossier:open", emoji="📇",
+    )
+    async def open_panel(self, interaction, button) -> None:
+        if not _staff_check(interaction.client, interaction.user):
+            await interaction.response.send_message(
+                "You don't have permission to do this.", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(DossierSearchModal(self._cog))
+
+
 # -- the cog ---------------------------------------------------------------
 
 class MemberDeskCog(commands.Cog):
@@ -526,12 +565,18 @@ class MemberDeskCog(commands.Cog):
     async def dossier(
         self, interaction: discord.Interaction, member: str,
     ) -> None:
+        await self.open(interaction, member)
+
+    async def open(self, interaction: discord.Interaction, member: str) -> None:
+        """Find *member* and show them; shared by command and panel."""
         if not _staff_check(self.bot, interaction.user):
             await interaction.response.send_message(
                 "You don't have permission to do this.", ephemeral=True
             )
             return
-        await interaction.response.defer(ephemeral=True)
+        # thinking: from the panel's form a plain defer would point every
+        # later edit at the PUBLIC panel message instead of a private one.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
         people = await self.desk.find(
             member, guild.members if guild is not None else ())
@@ -547,6 +592,46 @@ class MemberDeskCog(commands.Cog):
                 content=f"{len(people)} matches. Who do you mean?",
                 view=PickView(self, people),
             )
+
+    # -- panel (placed and kept current by the panel keeper) ---------------
+
+    def panel_embed(self) -> discord.Embed:
+        return discord.Embed(
+            title="📇 Member Dossier",
+            colour=discord.Colour.blurple(),
+            description=(
+                "Find a member and see everything on record: requests, "
+                "contribution, history and sanctions. Warn, mute, kick or "
+                "ban from the same screen.\n\n"
+                "Search by Discord id, Discord name, in-game id or in-game "
+                "name.\n\n"
+                "Staff only. What you open is visible only to you."
+            ),
+        )
+
+    def panel_view(self) -> discord.ui.View:
+        return DossierPanelView(self)
+
+    @commands.command(name="dossierpanel", aliases=["memberpanel"])
+    async def dossier_panel(self, ctx: commands.Context) -> None:
+        """(Re)post the dossier panel in its channel."""
+        if not is_fra_admin_ctx(ctx):
+            await ctx.send("⛔ You don't have permission to use that command.")
+            return
+        keeper = self.bot.get_cog("PanelKeeperCog")
+        if keeper is None:
+            await ctx.send("Panel keeper not loaded.")
+            return
+        channel_id = self.bot.cfg.discord.channels.dossier_panel
+        channel = self.bot.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            await ctx.send(
+                "⚠️ I can't see the panel channel. Set it with "
+                "`!fra set dossier_panel <id>`."
+            )
+            return
+        outcome = await keeper.ensure("member", channel=channel, force=True)
+        await ctx.send(f"✅ Dossier panel {outcome} in {channel.mention}.")
 
     # -- looking -----------------------------------------------------------
 

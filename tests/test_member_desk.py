@@ -635,3 +635,42 @@ async def test_full_history_of_a_discord_only_person(db):
     person = await _one(desk, "visitor")
     text = await build_history_text(db, desk, person)
     assert "not linked" in text and "Nothing on file." in text
+
+
+# -- the panel -------------------------------------------------------------
+
+async def test_panel_button_opens_a_private_dossier_for_staff_only(db):
+    desk = _desk(db)
+    bot = _bot(db, desk)
+    cog = ui.MemberDeskCog(bot)
+    button = cog.panel_view().children[0]
+    assert cog.panel_view().is_persistent()      # survives a bot restart
+
+    def pressed():
+        inter = _inter(bot)
+        inter.modal = None
+
+        async def send_modal(modal):
+            inter.modal = modal
+
+        async def defer(**kw):
+            inter.response.done, inter.deferred = True, kw
+
+        inter.response.send_modal = send_modal
+        inter.response.defer = defer
+        return inter
+
+    outsider = pressed()
+    outsider.user.roles = []
+    await button.callback(outsider)
+    assert outsider.modal is None
+    assert outsider.shown["ephemeral"] and "permission" in outsider.shown["content"]
+
+    inter = pressed()
+    await button.callback(inter)
+    inter.modal.query._value = "fred_dc"
+    await inter.modal.on_submit(inter)
+    # Without "thinking" the dossier would overwrite the public panel.
+    assert inter.deferred == {"ephemeral": True, "thinking": True}
+    assert isinstance(inter.shown["view"], ui.DeskView)
+    assert "FireFred" in inter.shown["embed"].title

@@ -1,7 +1,7 @@
 """Panel keeper: the Discord panels place and replace themselves.
 
 Each panel (mission requests, training/building requests, member
-management, DM mirror, class availability) has a configured channel. On
+dossier, DM mirror, class availability) has a configured channel. On
 startup and every half hour the keeper makes sure that channel holds
 exactly ONE current panel:
 
@@ -13,7 +13,7 @@ exactly ONE current panel:
 
 The tracked message id and a content hash live in the state table, so
 restarts never lose track of a panel. The manual commands
-(`!fra missionpanel`, `!fra requestpanel`, `!memberpanel`) delegate here
+(`!fra missionpanel`, `!fra requestpanel`, `!dossierpanel`) delegate here
 with ``force`` so a hand-triggered repost stays the tracked panel.
 """
 
@@ -73,8 +73,9 @@ class PanelKeeperCog(commands.Cog):
                 lambda: int(getattr(cfg.discord.channels, "request_panel", 0) or 0),
             ),
             PanelSpec(
-                "member", "DossierCog",
-                lambda: int(getattr(cfg.discord.channels, "member_panel", 0) or 0),
+                # Key kept from the old member panel, so that one is replaced.
+                "member", "MemberDeskCog",
+                lambda: int(getattr(cfg.discord.channels, "dossier_panel", 0) or 0),
             ),
             PanelSpec(
                 "dms", "DmMirrorCog",
