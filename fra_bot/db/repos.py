@@ -789,11 +789,11 @@ class LogsRepo:
         async with self._db.conn.execute(query, params) as cur:
             return {row["action_key"]: row["n"] for row in await cur.fetchall()}
 
-    async def undated_rows(self) -> list[tuple[str, str, str]]:
-        """(raw_timestamp, action_key, scraped_at) of rows without a
+    async def undated_rows(self) -> list[tuple[int, str, str, str]]:
+        """(id, raw_timestamp, action_key, scraped_at) of rows without a
         date, in storage order: history whose year was not shown."""
         async with self._db.conn.execute(
-            "SELECT raw_timestamp, action_key, scraped_at FROM alliance_logs "
+            "SELECT id, raw_timestamp, action_key, scraped_at FROM alliance_logs "
             "WHERE event_at IS NULL ORDER BY id ASC"
         ) as cur:
             return [tuple(row) for row in await cur.fetchall()]

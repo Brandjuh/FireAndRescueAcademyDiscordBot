@@ -17,6 +17,8 @@ Per leave, once the delay has passed (default an hour):
   can only exist if they rejoined in between). Two leaves inside one
   delay window therefore get a single PM;
 * otherwise one in-game PM (English) with a short multiple-choice question.
+  It names how long they were a member when that is known, and the opening
+  differs for a stay under a day, under a week, and of six months or more.
 
 Replies arrive as ordinary in-game PMs, so the DM mirror puts them in the
 Discord DM forum where staff can read and answer them; the send itself is
@@ -43,15 +45,14 @@ from ..db.repos import (
 )
 from ..mc.client import MissionChiefClient
 from ..mc.messages import UNCONFIRMED_PREFIX
+from .membership import DAY, LONG, WEEK, Membership, MembershipService
 
 log = logging.getLogger(__name__)
 
 SUBJECT = "Sorry to see you go — quick question from FRA"
 BODY = """Hi {name},
 
-We noticed you left Fire & Rescue Academy. No hard feelings — thanks for the time you spent with us!
-
-Could you tell us why you left? Even one line helps us make the alliance better. Just reply to this message, for example with a number:
+{opening} Even one line helps us make the alliance better. Just reply to this message, for example with a number:
 
 1. I joined another alliance
 2. Not enough missions or events
@@ -64,6 +65,28 @@ You're always welcome back — you can re-apply any time.
 
 Best regards,
 Fire & Rescue Academy staff"""
+
+#: The opening per length of stay ({duration} = "5 days"). The numbered
+#: answers stay the same, so replies can be compared.
+OPENING_UNKNOWN = """We noticed you left Fire & Rescue Academy. No hard feelings — thanks for the time you spent with us!
+
+Could you tell us why you left?"""
+OPENING_NORMAL = """We noticed you left Fire & Rescue Academy after being a member for {duration}. No hard feelings — thanks for the time you spent with us!
+
+Could you tell us why you left?"""
+OPENING_DAY = """We noticed you already left Fire & Rescue Academy. You were a member for {duration}.
+
+Maybe it was simply a day when fewer members were online than usual. That is only temporary, and one day is too short to really get to know the alliance.
+
+Could you tell us why you left so soon, without giving it a week first?"""
+OPENING_WEEK = """We noticed you already left Fire & Rescue Academy. You were a member for {duration}, and it usually takes about a week to get to know the alliance.
+
+Could you tell us why you left so early, without giving it a full week first?"""
+OPENING_LONG = """We noticed you left Fire & Rescue Academy after being a member for {duration}. Thank you for staying with us for so long!
+
+Because you were with us for such a long time, we would really like to know what made you leave. We do everything we can to keep our members, so your answer matters to us.
+
+Could you tell us why you left?"""
 
 #: A leave older than this is never asked about (first enable, outage).
 MAX_AGE_HOURS = 48
@@ -85,6 +108,17 @@ def _done_key(log_id: int) -> str:
 
 def _attempts_key(log_id: int) -> str:
     return f"leave_feedback:attempts:{log_id}"
+
+
+def build_body(name: str, stay: Membership | None) -> str:
+    """The PM text; without a known join date it names no duration."""
+    if stay is None:
+        opening = OPENING_UNKNOWN
+    else:
+        opening = {
+            DAY: OPENING_DAY, WEEK: OPENING_WEEK, LONG: OPENING_LONG,
+        }.get(stay.bucket, OPENING_NORMAL).format(duration=stay.text)
+    return BODY.format(name=name, opening=opening)
 
 
 def _parse(value) -> dt.datetime | None:
@@ -113,6 +147,7 @@ class LeaveFeedbackService:
         self.state = StateRepo(db)
         self.actions = MemberActionsRepo(db)
         self.runs = RunsRepo(db)
+        self.membership = MembershipService(db)
 
     @property
     def settings(self):
@@ -193,7 +228,9 @@ class LeaveFeedbackService:
                 continue                       # pacing — next pass
             if sent and self.send_spacing:
                 await asyncio.sleep(self.send_spacing)
-            line, retry = await self._ask(log_id, name, mc_id)
+            stay = await self.membership.at_departure(
+                log_id=log_id, mc_user_id=mc_id, name=name, left_at=left_at)
+            line, retry = await self._ask(log_id, name, mc_id, stay)
             sent += 1
             lines.append(line)
             if retry:
@@ -206,17 +243,20 @@ class LeaveFeedbackService:
             await self.state.set(WATERMARK_KEY, str(settled))
         return lines
 
-    async def _ask(self, log_id: int, name: str, mc_id) -> tuple[str, bool]:
+    async def _ask(
+        self, log_id: int, name: str, mc_id, stay: Membership | None
+    ) -> tuple[str, bool]:
         """Send (or, in dry run, report) the PM. Returns (summary line,
         should-retry)."""
+        member_for = f" (member for {stay.text})" if stay else ""
         if self.dry_run:
             await self._done(log_id, "dry run")
-            return f"🧪 dry run — would ask {name} why they left", False
+            return f"🧪 dry run — would ask {name} why they left{member_for}", False
         from ..mc.messages import send_new_message
 
         try:
             ok, detail, conversation_id = await send_new_message(
-                self.client, name, SUBJECT, BODY.format(name=name)
+                self.client, name, SUBJECT, build_body(name, stay)
             )
         except Exception as exc:  # noqa: BLE001
             ok, detail, conversation_id = False, str(exc), None
@@ -234,7 +274,7 @@ class LeaveFeedbackService:
                 except Exception:  # noqa: BLE001 — mirroring is best-effort
                     log.exception("leave feedback: could not mirror the PM")
             suffix = " (delivery not confirmed by the game)" if unconfirmed else ""
-            return f"📨 asked {name} why they left{suffix}", False
+            return f"📨 asked {name} why they left{member_for}{suffix}", False
 
         attempts = int(await self.state.get(_attempts_key(log_id)) or 0) + 1
         await self.state.set(_attempts_key(log_id), str(attempts))

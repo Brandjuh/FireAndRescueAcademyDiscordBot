@@ -148,6 +148,15 @@ egress, not a bug. The live deployment self-updates from `main` via
   are `ActionLine`s sent with `bot.notify_report`; cards go to
   `action_channel(bot)`. See `fra_bot/core/admin_alerts.py`.
 
+- **`members.first_seen_at` is not a join date** — for everyone who was in
+  before the bot started it is the first scan. Use
+  `MembershipService.at_departure` (`fra_bot/services/membership.py`): join
+  log or "Member since", and None when a rejoin makes the date unreliable.
+  Undated history rows get their year from `services/log_dates.py`.
+
+- **A fresh container's `origin/main` can be older than the checkout** —
+  `git fetch origin main` before creating the branch.
+
 ## Troubleshooting
 
 - `No module named fra_bot` running the driver from elsewhere → the

@@ -8,7 +8,6 @@ for the whole of every year, so each figure that starts later than
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import datetime as dt
 import io
@@ -20,12 +19,11 @@ from ..db.repos import (
     LogsRepo,
     MembersRepo,
     MissionsRepo,
-    RunsRepo,
     SanctionsRepo,
     StateRepo,
     TreasuryRepo,
 )
-from ..mc.parsers.common import infer_log_event_ats
+from ..services.log_dates import undated_log_dates
 from ..services.logs_sync import STATE_BACKFILL_DONE as LOGS_COMPLETE
 from ..services.sanction_rules import effective_status
 from ..services.treasury_sync import (
@@ -174,43 +172,19 @@ async def _donations(db: Database, data: YearData, now: dt.datetime) -> None:
     )
 
 
-def _date_rows(
-    undated: list[tuple[str, str, str]], walked_until: str | None
-) -> list[str | None]:
-    """Rows of the history walk are dated from their neighbours. A row
-    stored after the walk ended (the bot was offline for over a week) is
-    recent, not a continuation of it, so it is dated on its own."""
-    history = [
-        row for row in undated if walked_until is None or row[2] <= walked_until
-    ]
-    dates = infer_log_event_ats(
-        [row[0] for row in history], first_seen=_parse(undated[0][2])
-    )
-    for raw, _, stored in undated[len(history):]:
-        dates += infer_log_event_ats([raw], first_seen=_parse(stored))
-    return dates
-
-
 async def _logs(
     db: Database, data: YearData, start_iso: str, end_iso: str, start: dt.datetime
 ) -> None:
     logs = LogsRepo(db)
     counts = dict(await logs.action_counts(start_iso, end_iso))
     oldest = await logs.oldest_event_at()
-    undated = await logs.undated_rows()
-    if undated:
-        walk = await RunsRepo(db).last_success("logs_backfill")
-        complete = await StateRepo(db).get(LOGS_COMPLETE) == "1"
-        walked_until = walk["finished_at"] if complete and walk else None
-        # Off the event loop: a long history is a lot of date parsing.
-        dates = await asyncio.to_thread(_date_rows, undated, walked_until)
-        for (_, action, _), when in zip(undated, dates):
-            if when is None:
-                continue
-            if oldest is None or when < oldest:
-                oldest = when
-            if start_iso <= when < end_iso:
-                counts[action] = counts.get(action, 0) + 1
+    for _, action, when in await undated_log_dates(db):
+        if when is None:
+            continue
+        if oldest is None or when < oldest:
+            oldest = when
+        if start_iso <= when < end_iso:
+            counts[action] = counts.get(action, 0) + 1
     data.actions = counts
     data.logs_empty = oldest is None or oldest >= end_iso
     if not data.logs_empty and _parse(oldest) > start + START_MARGIN:
