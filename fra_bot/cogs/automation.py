@@ -157,6 +157,18 @@ def _is_admin_interaction(interaction: discord.Interaction) -> bool:
     return any(role.id in allowed for role in member.roles)
 
 
+def _can_decide(interaction: discord.Interaction) -> bool:
+    """May this member use the application and request cards? Admins, plus
+    the roles in ``discord.decision_role_ids``."""
+    if _is_admin_interaction(interaction):
+        return True
+    member = interaction.user
+    if not isinstance(member, discord.Member):
+        return False
+    allowed = set(interaction.client.cfg.discord.decision_role_ids)
+    return any(role.id in allowed for role in member.roles)
+
+
 class ApproveButton(
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"fra:appr:approve:(?P<rid>[0-9]+)",
@@ -196,7 +208,7 @@ class DenyButton(
         return cls(int(match["rid"]))
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not _is_admin_interaction(interaction):
+        if not _can_decide(interaction):
             await interaction.response.send_message(
                 "You don't have permission to do this.", ephemeral=True
             )
@@ -436,7 +448,7 @@ class AutomationCog(commands.Cog):
     async def handle_approve(
         self, interaction: discord.Interaction, request_id: int
     ) -> None:
-        if not _is_admin_interaction(interaction):
+        if not _can_decide(interaction):
             await interaction.response.send_message(
                 "You don't have permission to do this.", ephemeral=True
             )
