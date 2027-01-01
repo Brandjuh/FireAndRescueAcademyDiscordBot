@@ -1,10 +1,10 @@
 """Staff console: the member dossier.
 
-`/member <query>` (staff-gated) and a persistent panel button in the
-member-management channel open one member's full dossier — searched
-across BOTH Discord and MissionChief, including members who are not in
-Discord at all. All dossier output is ephemeral (private to the staff
-member), like the reference bot.
+`/member <query>` (staff-gated) opens one member's full dossier —
+searched across BOTH Discord and MissionChief, including members who are
+not in Discord at all. All dossier output is ephemeral (private to the
+staff member), like the reference bot. The panel lives in
+``member_desk.py`` and opens `/dossier`.
 """
 
 from __future__ import annotations
@@ -18,11 +18,9 @@ from discord.ext import commands
 
 from ..services.dossier import Dossier, DossierService
 from ..services.sanction_rules import effective_status
-from .admin import is_fra_admin_ctx
 
 log = logging.getLogger(__name__)
 
-PANEL_TITLE = "Member Management"
 _KIND_LABEL = {
     "training": "🎓 Trainings",
     "building": "🏗️ Buildings",
@@ -244,43 +242,6 @@ class MemberBrowseView(discord.ui.View):
         await interaction.response.edit_message(embed=embed, view=self)
 
 
-class DossierSearchModal(discord.ui.Modal, title="Member lookup"):
-    query = discord.ui.TextInput(
-        label="Discord @mention/id, MC name or MC id",
-        placeholder="e.g. DutchFireFighter or 123456",
-        max_length=100,
-    )
-
-    def __init__(self, cog: "DossierCog") -> None:
-        super().__init__()
-        self._cog = cog
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        await self._cog.open_dossier(interaction, str(self.query))
-
-
-class DossierPanelView(discord.ui.View):
-    def __init__(self, cog: "DossierCog") -> None:
-        super().__init__(timeout=None)
-        self._cog = cog
-
-    @discord.ui.button(
-        label="Open Member Management",
-        style=discord.ButtonStyle.primary,
-        custom_id="fra:dossier:open",
-        emoji="📇",
-    )
-    async def open_panel(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ) -> None:
-        if not _staff_check(interaction.client, interaction.user):
-            await interaction.response.send_message(
-                "You don't have permission to do this.", ephemeral=True
-            )
-            return
-        await interaction.response.send_modal(DossierSearchModal(self._cog))
-
-
 class DossierCog(commands.Cog):
     def __init__(self, bot) -> None:
         self.bot = bot
@@ -356,38 +317,3 @@ class DossierCog(commands.Cog):
             )
             return
         await self.open_dossier(interaction, query)
-
-    # -- panel (posted/maintained by the panel keeper) -----------------------
-
-    def panel_embed(self) -> discord.Embed:
-        return discord.Embed(
-            title=f"📇 {PANEL_TITLE}",
-            colour=discord.Colour.blurple(),
-            description=(
-                "Look up everything we know about an alliance member — "
-                "requests, contribution, credits, verification.\n\n"
-                "Search works for Discord **and** MissionChief members "
-                "(also members who are not in Discord)."
-            ),
-        )
-
-    def panel_view(self) -> discord.ui.View:
-        return DossierPanelView(self)
-
-    @commands.command(name="memberpanel")
-    async def member_panel(self, ctx: commands.Context) -> None:
-        """(Re)post the member-management panel in its channel."""
-        if not is_fra_admin_ctx(ctx):
-            await ctx.send("⛔ You don't have permission to use that command.")
-            return
-        keeper = self.bot.get_cog("PanelKeeperCog")
-        if keeper is None:
-            await ctx.send("Panel keeper not loaded.")
-            return
-        channel_id = getattr(self.bot.cfg.discord.channels, "member_panel", 0)
-        channel = self.bot.get_channel(channel_id) if channel_id else ctx.channel
-        if channel is None:
-            await ctx.send("⚠️ Set the panel channel first: `!fra set member_panel <id>`.")
-            return
-        outcome = await keeper.ensure("member", channel=channel, force=True)
-        await ctx.send(f"✅ Member panel {outcome} in {channel.mention}.")

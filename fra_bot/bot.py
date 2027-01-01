@@ -296,9 +296,9 @@ class FRABot(commands.Bot):
         from .cogs.game_sync import GameSyncCog
         from .cogs.profile import ProfileCog
         from .cogs.timeline import TimelineCog
-        from .cogs.dossier import DossierCog, DossierPanelView
+        from .cogs.dossier import DossierCog
         from .cogs.eventpinger import EventPingerCog
-        from .cogs.member_desk import MemberDeskCog
+        from .cogs.member_desk import DossierPanelView, MemberDeskCog
         from .cogs.membersync import MemberSyncCog
         from .cogs.missions import MissionPanelView, MissionsCog
         from .cogs.notifications import NotificationsCog
@@ -336,9 +336,9 @@ class FRABot(commands.Bot):
         missions_cog = self.get_cog("MissionsCog")
         if missions_cog is not None:
             self.add_view(MissionPanelView(missions_cog))
-        dossier_cog = self.get_cog("DossierCog")
-        if dossier_cog is not None:
-            self.add_view(DossierPanelView(dossier_cog))
+        desk_cog = self.get_cog("MemberDeskCog")
+        if desk_cog is not None:
+            self.add_view(DossierPanelView(desk_cog))
         requests_cog = self.get_cog("RequestsCog")
         if requests_cog is not None:
             self.add_view(RequestPanelView(requests_cog))

@@ -68,8 +68,9 @@ class DiscordChannels:
     admin_approvals: int = 0
     # The daily/monthly ADMIN overview report; 0 = the admin log.
     admin_reports: int = 0
-    # The member-management panel (dossier button).
-    member_panel: int = 0
+    # The dossier panel (staff button behind /dossier); 0 = off. Replaces
+    # member_panel, which is ignored now.
+    dossier_panel: int = 1426226521231589507
     # The training/building request panel.
     request_panel: int = 0
     # Role pings for alliance mission/event starts (the event pinger).
@@ -685,7 +686,9 @@ def load_config(path: str | Path = "config.yaml") -> Config:
                 ),
                 admin_approvals=int(channels.get("admin_approvals", 0)),
                 admin_reports=int(channels.get("admin_reports", 0)),
-                member_panel=int(channels.get("member_panel", 0)),
+                dossier_panel=int(
+                    channels.get("dossier_panel", 1426226521231589507)
+                ),
                 request_panel=int(channels.get("request_panel", 0)),
                 event_pings=int(
                     channels.get("event_pings", 1421242306136113254)

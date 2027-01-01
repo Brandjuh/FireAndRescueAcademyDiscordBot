@@ -622,7 +622,7 @@ def test_panel_keeper_maintains_the_dm_panel():
             ),
             discord=SimpleNamespace(
                 channels=SimpleNamespace(
-                    request_panel=2, member_panel=3, dm_panel=4
+                    request_panel=2, dossier_panel=3, dm_panel=4
                 )
             ),
         )

@@ -155,7 +155,7 @@ def test_keeper_registers_the_classes_panel():
     cfg = SimpleNamespace(
         automation=SimpleNamespace(mission=SimpleNamespace(panel_channel_id=0)),
         discord=SimpleNamespace(channels=SimpleNamespace(
-            request_panel=0, member_panel=0, dm_panel=0, class_panel=42,
+            request_panel=0, dossier_panel=0, dm_panel=0, class_panel=42,
         )),
     )
     keeper = PanelKeeperCog.__new__(PanelKeeperCog)  # skip the loop start
