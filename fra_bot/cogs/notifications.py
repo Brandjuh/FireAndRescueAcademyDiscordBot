@@ -28,6 +28,7 @@ from ..db.repos import (
 )
 from ..mc.errors import MissionChiefError
 from ..mc.parsers.logs import ACTION_PATTERNS
+from ..services.membership import Membership, MembershipService
 from .display import (
     ACTION_DISPLAY,
     FALLBACK_DISPLAY,
@@ -507,14 +508,38 @@ class NotificationsCog(commands.Cog):
                 found[int(mc_id)] = int(link["discord_id"])
         return found
 
+    async def _stay_for_log(self, row) -> Membership | None:
+        """How long the person of a leave or kick row was a member, or None
+        for other rows and when the join date is unknown."""
+        if row["action_key"] == "left_alliance":
+            mc_id, name = row["executed_mc_id"], row["executed_name"]
+            leaver = leaver_from_description(
+                row["action_key"], name, row["description"])
+            if leaver is not None:
+                name = leaver[0]
+        elif row["action_key"] == "kicked_from_alliance":
+            mc_id, name = row["affected_mc_id"], row["affected_name"]
+        else:
+            return None
+        try:
+            left_at = dt.datetime.fromisoformat(row["event_at"] or row["scraped_at"])
+        except ValueError:
+            return None
+        if left_at.tzinfo is None:
+            left_at = left_at.replace(tzinfo=dt.timezone.utc)
+        return await MembershipService(self.bot.db).at_departure(
+            log_id=row["id"], mc_user_id=mc_id, name=name, left_at=left_at)
+
     @staticmethod
     def _alliance_log_embed(
-        row, discord_ids: dict[int, int] | None = None
+        row, discord_ids: dict[int, int] | None = None,
+        stay: Membership | None = None,
     ) -> discord.Embed:
         """The one embed builder for an alliance-log row, shared by the main
         feed and the route (mirror) pass so a routed copy is byte-identical
         to the canonical post. *discord_ids* (MC user id -> Discord id) adds
-        a ``[D]`` link to the Discord profile of verified members."""
+        a ``[D]`` link to the Discord profile of verified members. *stay* is
+        the membership that ended with this row (leave or kick)."""
         discord_ids = discord_ids or {}
 
         def d_link(mc_id) -> str:
@@ -548,6 +573,9 @@ class NotificationsCog(commands.Cog):
                 lines.append(desc)
         if row["contribution_amount"]:
             lines.append(f"**Contribution:** {row['contribution_amount']:+,} credits")
+        if stay is not None:
+            joined = int(stay.joined_at.timestamp())
+            lines.append(f"**Member for:** {stay.text} (since <t:{joined}:D>)")
         unix = _event_unix(row["event_at"])
         if unix is not None:
             lines.append(f"<t:{unix}:f> (<t:{unix}:R>)")
@@ -564,7 +592,10 @@ class NotificationsCog(commands.Cog):
         if channel is None:
             return
         for row in await self._logs.pending_posts(limit=_BATCH_LIMIT):
-            embed = self._alliance_log_embed(row, await self._discord_ids_for_log(row))
+            embed = self._alliance_log_embed(
+                row, await self._discord_ids_for_log(row),
+                await self._stay_for_log(row),
+            )
             outcome = await self._send_or_skip(
                 channel, embed,
                 lambda r=row: self._logs.mark_posted(r["id"]),
@@ -602,7 +633,8 @@ class NotificationsCog(commands.Cog):
             )
             if targets:
                 embed = self._alliance_log_embed(
-                    row, await self._discord_ids_for_log(row)
+                    row, await self._discord_ids_for_log(row),
+                    await self._stay_for_log(row),
                 )
                 for channel_id in targets:
                     channel = self.bot.get_channel(channel_id)

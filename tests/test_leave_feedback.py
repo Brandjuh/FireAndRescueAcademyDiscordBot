@@ -271,3 +271,13 @@ def test_config_defaults():
 
     cfg = LeaveFeedbackConfig()
     assert cfg.enabled is True and cfg.delay_minutes == 60
+
+
+async def test_the_pm_names_how_long_they_were_a_member(db, sent):
+    await _log(db, "added_to_alliance", "Admin", 1, minutes_ago=90 + 3 * 1440)
+    await db.execute("UPDATE alliance_logs SET affected_name = 'Shorty', "
+                     "affected_mc_id = 12 WHERE action_key = 'added_to_alliance'")
+    await _log(db, "left_alliance", "Shorty", 12, minutes_ago=90)
+    service = await _service(db)
+    assert await service.run() == ["📨 asked Shorty why they left (member for 3 days)"]
+    assert "You were a member for 3 days" in sent[0][2]
