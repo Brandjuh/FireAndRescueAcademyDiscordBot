@@ -10,7 +10,9 @@ Most other messages about trainings are members EXPLAINING it, so:
    done"), except a literal "how do I send crew for training".
 3. "training" (typos included), "class" or "course" needs a request, or a
    question about getting, starting or finding one, around it.
-4. A course name alone ("SWAT") is usually a mission call, so it needs
+4. The board's request form ("training request: [HAZ]") counts, in any
+   order, with a code or a name.
+5. A course name alone ("SWAT") is usually a mission call, so it needs
    "start"/"open" or "can I get SWAT" with nothing after it.
 
 When members use a sentence this misses (``!traininghelp scan`` lists
@@ -303,11 +305,48 @@ _QUESTION = re.compile(
     r"^(?:(?:hi|hey|hello|yo|ok|okay|so|and|also|guys|all|everyone)\s+)*"
     r"(?:any|any ?one|some ?one)\b"
 )
-#: "Swat training", "fire hazmat class" as the whole message.
-_BARE = re.compile(
-    r"^(?:(?:a|an|the|for|fire|police|ems|coastal|another|alliance|\d+x?|x\d+)\s+)*"
-    rf"{_COURSE.pattern}\s+(?:{_TRAINING.pattern}|{_CLASS.pattern})$"
+#: The board's request form typed in the chat: "training request: [HAZ]",
+#: "HAZ training request", "request: SWAT x2".
+_LESSON = rf"(?:{_TRAINING.pattern}|{_CLASS.pattern})"
+_REQUEST_LINE = re.compile(rf"{_LESSON}\W*\brequests?\b\W*[:=\-]\W*\w")
+_REQUEST_FOR = re.compile(
+    rf"{_LESSON} requests? (?:for )?(?:an? |the )?(?:\w+ )?{_COURSE.pattern}|"
+    rf"{_COURSE.pattern} (?:{_LESSON} )?requests?$"
 )
+_REQUEST_COURSE = re.compile(r"^\W*requests?\W*[:=\-]")
+#: A message of nothing but these words is a filled-in form.
+_FORM_WORDS = re.compile(
+    rf"(?:{_ANY_COURSE}|{_LESSON}|request(?:s|ing)?|for|and|an?|the|of|new|"
+    r"please|pls|plz|thanks|thx|ty|hi|hello|hey|fire|police|ems|water|"
+    r"coastal|rescue|station|academy|alliance|days?|\d+x?|x\d*)"
+)
+
+
+def _is_request_form(
+    cleaned: str, courses: "CourseNames", *, addressed: bool, mission_call: bool
+) -> bool:
+    if _REQUEST_LINE.search(cleaned):
+        return True
+    words = courses.normalize(_words(cleaned))
+    if re.fullmatch(rf"{_LESSON} requests?", words):
+        return True
+    if not _COURSE.search(words) or not all(
+        _FORM_WORDS.fullmatch(w) for w in words.split()
+    ):
+        return False
+    bracketed = any(
+        _COURSE.match(courses.normalize(_words(part)))
+        for part in re.findall(r"\[([^\]]+)\]", cleaned)
+    )
+    # With somebody's name in front, "SAR training" is an answer to them.
+    return (
+        bracketed
+        or bool(re.search(rf"{_LESSON}", words) and (
+            not addressed or "request" in words
+        ))
+        or (not mission_call and bool(_REQUEST_COURSE.search(cleaned)))
+    )
+
 
 #: Somebody explaining or discussing trainings: the whole message is out.
 _EXPLAINS = re.compile(
@@ -378,7 +417,8 @@ def _sentence_asks(sentence: str, question: bool, mission_call: bool) -> bool:
         return True
     if training or lesson:
         return bool(
-            _ASK_SOMEONE.search(sentence)
+            _REQUEST_FOR.search(sentence)
+            or _ASK_SOMEONE.search(sentence)
             or _PLEASE_START.search(sentence)
             or _WANT.search(sentence)
             or _AVAILABLE.search(sentence)
@@ -409,8 +449,9 @@ def asks_for_training(
     cleaned = _clean(raw)
     if _EXPLAINS.search(_words(cleaned)):
         return False
-    # "SWAT training" and nothing else; with a name it answers somebody.
-    if "@" not in raw and _BARE.search(courses.normalize(_words(cleaned))):
+    if _is_request_form(
+        cleaned, courses, addressed="@" in raw, mission_call=mission_call
+    ):
         return True
     for part in re.findall(r"[^.!?\n]+[.!?\n]*", cleaned):
         if _sentence_asks(
