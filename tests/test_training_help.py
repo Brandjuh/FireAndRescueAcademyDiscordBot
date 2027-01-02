@@ -222,6 +222,61 @@ def test_every_course_is_recognized_in_every_spelling(template):
     assert missed == []
 
 
+@pytest.mark.parametrize("template", [
+    "training request: [{}]",
+    "Training request: {}",
+    "training request {}",
+    "[REQUEST] training [{}]",
+    "[REQUEST] Training: {}",
+    "class request - {}",
+    "{} training request",
+    "[{}] training request",
+    "request: {}",
+    "requesting training [{}]",
+    "[{}]",
+    "[{}] x2",
+    "training request: [{}] for my new station, thanks",
+    "@Brandjuh training request: [{}]",
+])
+def test_the_board_request_form_is_recognized_for_every_course(template):
+    missed = [n for n in SPELLINGS if not asks_for_training(template.format(n))]
+    assert missed == []
+
+
+@pytest.mark.parametrize("text", [
+    "Training request:\n[HAZ]\n[SWAT] x2",
+    "training request: [HAZ], [SAR] and [CSI]",
+    "[HAZ] HazMat (3 days)",
+    "training request: [NEWCODE]",
+    "Training request",
+    "traning request [haz]",
+    "trainings request: 2x swat",
+])
+def test_request_form_variations_are_recognized(text):
+    assert asks_for_training(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Menu > alliance > board > training request",
+    "@Member SAR training",
+    "requesting swat",
+    "SWAT",
+    "haz",
+    "[Brandjuh] good morning",
+    "[WF] Large Wildfire",
+    "hospital request: Boston",
+    "the training request board is down",
+    "Training request: read the topic first",
+    "HazMat and SWAT",
+])
+def test_lookalikes_of_the_request_form_are_left_alone(text):
+    assert not asks_for_training(text)
+
+
+def test_request_with_a_course_from_a_mission_is_a_unit_call():
+    assert not asks_for_training("request: swat", mission_call=True)
+
+
 @pytest.mark.parametrize("text", [
     "can someone start detectve",
     "can i get hazmatt",
